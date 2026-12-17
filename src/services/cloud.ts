@@ -58,6 +58,58 @@ export function getTenantId(): string {
   return repo.getTenantId() || DEFAULT_TENANT_ID
 }
 
+const AUTH_COOKIE = 'tw_auth_v1'
+const AUTH_COOKIE_MAX_AGE = 315360000
+
+interface AuthCookiePayload {
+  phone: string
+  token: string
+  password: string
+}
+
+function readAuthCookie(): AuthCookiePayload | null {
+  if (typeof document === 'undefined') return null
+  try {
+    const parts = document.cookie ? document.cookie.split('; ') : []
+    const hit = parts.find((p) => p.startsWith(`${AUTH_COOKIE}=`))
+    if (!hit) return null
+    const parsed = JSON.parse(decodeURIComponent(hit.slice(AUTH_COOKIE.length + 1))) as Partial<AuthCookiePayload>
+    if (
+      parsed &&
+      typeof parsed.phone === 'string' &&
+      typeof parsed.token === 'string' &&
+      typeof parsed.password === 'string' &&
+      parsed.phone.length > 0 &&
+      parsed.token.length > 0
+    ) {
+      return { phone: parsed.phone, token: parsed.token, password: parsed.password }
+    }
+  } catch {
+    /* 忽略损坏 Cookie */
+  }
+  return null
+}
+
+function writeAuthCookie(phone: string, token: string, password: string): void {
+  if (typeof document === 'undefined') return
+  try {
+    const value = encodeURIComponent(JSON.stringify({ phone, token, password }))
+    const secure = typeof location !== 'undefined' && location.protocol === 'https:' ? '; Secure' : ''
+    document.cookie = `${AUTH_COOKIE}=${value}; Max-Age=${AUTH_COOKIE_MAX_AGE}; Path=/; SameSite=Lax${secure}`
+  } catch {
+    /* 忽略 Cookie 写入失败 */
+  }
+}
+
+function clearAuthCookie(): void {
+  if (typeof document === 'undefined') return
+  try {
+    document.cookie = `${AUTH_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax`
+  } catch {
+    /* 忽略 */
+  }
+}
+
 export function refreshCloudState(): void {
   accountState.value = repo.getAccountState()
   savedPassword.value = repo.savedPassword()
@@ -167,6 +219,7 @@ async function authRequest(path: string, phone: string, password: string): Promi
   if (!token) throw new Error('服务器未返回登录令牌')
   repo.storeSession(p, token, password)
   repo.setSyncEnabled(true)
+  writeAuthCookie(p, token, password)
   refreshCloudState()
   void syncNow()
   return accountState.value
@@ -190,6 +243,7 @@ export async function logoutCloud(): Promise<void> {
     }
   }
   repo.clearSession()
+  clearAuthCookie()
   if (debounceTimer !== undefined) clearTimeout(debounceTimer)
   refreshCloudState()
 }
@@ -200,6 +254,8 @@ export async function changePasswordCloud(password: string): Promise<void> {
   if (!token) throw new Error('NOT_LOGGED_IN')
   await postJson(AUTH_CHANGE_PASSWORD_PATH, token, { password })
   repo.setSavedPassword(password)
+  const phone = repo.getAccountState().phone
+  if (phone) writeAuthCookie(phone, token, password)
   refreshCloudState()
 }
 
@@ -249,6 +305,7 @@ export async function syncNow(): Promise<CloudSyncView> {
     repo.recordSyncError(msg)
     if (msg === '登录已过期，请重新登录') {
       repo.clearSession()
+      clearAuthCookie()
     }
   } finally {
     syncRunning = false
@@ -270,6 +327,24 @@ export function initCloud(): void {
   if (!listenerBound) {
     listenerBound = true
     repo.onChange(() => scheduleSyncAfterLocalChange())
+  }
+  const acc = repo.getAccountState()
+  if (!acc.logged_in) {
+    const saved = readAuthCookie()
+    if (saved) {
+      try {
+        repo.storeSession(saved.phone, saved.token, saved.password)
+        repo.setSyncEnabled(true)
+        refreshCloudState()
+        void syncNow()
+        return
+      } catch {
+        /* Cookie 恢复失败时保持未登录 */
+      }
+    }
+  } else {
+    const token = repo.getAuthToken()
+    if (token && acc.phone) writeAuthCookie(acc.phone, token, repo.savedPassword())
   }
   refreshCloudState()
 }
