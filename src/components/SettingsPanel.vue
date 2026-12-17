@@ -455,8 +455,10 @@ async function pickAppBackup(name: string) {
         <view class="pwd-info">
           <text class="srow-label">密码</text>
           <view class="pwd-value-line">
-            <text class="saved-pwd">{{ pwdShown ? savedPassword : '••••••' }}</text>
-            <text class="pwd-toggle" @click="pwdShown = !pwdShown">
+            <text class="saved-pwd">
+              {{ savedPassword ? (pwdShown ? savedPassword : '••••••') : '未保存' }}
+            </text>
+            <text v-if="savedPassword" class="pwd-toggle" @click="pwdShown = !pwdShown">
               {{ pwdShown ? '隐藏' : '显示' }}
             </text>
           </view>

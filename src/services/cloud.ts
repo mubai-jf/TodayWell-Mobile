@@ -48,8 +48,10 @@ export const savedPassword = ref('')
 export const remoteVersion = ref(0)
 
 let syncRunning = false
+let rescheduleAfterSync = false
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
 let periodicTimer: ReturnType<typeof setInterval> | undefined
+let visibilityHandler: (() => void) | null = null
 let listenerBound = false
 let bootPromise: Promise<void> | null = null
 
@@ -363,12 +365,24 @@ export async function syncNow(): Promise<CloudSyncView> {
   } finally {
     syncRunning = false
     refreshCloudState()
+    if (rescheduleAfterSync) {
+      rescheduleAfterSync = false
+      if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+      debounceTimer = setTimeout(() => {
+        debounceTimer = undefined
+        void syncNow()
+      }, 500)
+    }
   }
   return syncView.value
 }
 
 function scheduleSyncAfterLocalChange(): void {
   if (!isEligibleForSync()) return
+  if (syncRunning) {
+    rescheduleAfterSync = true
+    return
+  }
   if (debounceTimer !== undefined) clearTimeout(debounceTimer)
   debounceTimer = setTimeout(() => {
     debounceTimer = undefined
@@ -381,7 +395,8 @@ async function restoreFromCacheIfNeeded(): Promise<boolean> {
   const cached = await readKvFromCache(getDbKey())
   if (!cached) return false
   try {
-    JSON.parse(cached)
+    const parsed = JSON.parse(cached) as { entries?: unknown; settings?: unknown }
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.entries)) return false
   } catch {
     return false
   }
@@ -444,6 +459,15 @@ export function startAutoSync(): void {
   periodicTimer = setInterval(() => {
     void syncNow()
   }, PERIODIC_INTERVAL_MS)
+  if (typeof document !== 'undefined' && !visibilityHandler) {
+    visibilityHandler = () => {
+      if (document.visibilityState === 'visible') {
+        refreshCloudState()
+        if (isEligibleForSync() && !syncRunning) void syncNow()
+      }
+    }
+    document.addEventListener('visibilitychange', visibilityHandler)
+  }
   if (isEligibleForSync()) void syncNow()
 }
 
@@ -455,5 +479,9 @@ export function stopAutoSync(): void {
   if (debounceTimer !== undefined) {
     clearTimeout(debounceTimer)
     debounceTimer = undefined
+  }
+  if (typeof document !== 'undefined' && visibilityHandler) {
+    document.removeEventListener('visibilitychange', visibilityHandler)
+    visibilityHandler = null
   }
 }
