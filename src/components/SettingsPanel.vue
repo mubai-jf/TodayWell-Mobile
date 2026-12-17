@@ -456,12 +456,12 @@ async function pickAppBackup(name: string) {
           <text class="srow-label">密码</text>
           <view class="pwd-value-line">
             <text class="saved-pwd">{{ pwdShown ? savedPassword : '••••••' }}</text>
-            <text class="pwd-eye" @click="pwdShown = !pwdShown">
+            <text class="pwd-toggle" @click="pwdShown = !pwdShown">
               {{ pwdShown ? '隐藏' : '显示' }}
             </text>
           </view>
         </view>
-        <text class="link-btn pwd-change" @click="openChangePwd">修改密码</text>
+        <view class="pill ghost pwd-change-btn" @click="openChangePwd">修改密码</view>
       </view>
 
       <view class="section">
@@ -891,7 +891,7 @@ async function pickAppBackup(name: string) {
   border-bottom: none;
   padding: 8rpx 0 18rpx;
   align-items: center;
-  gap: 16rpx;
+  gap: 20rpx;
 }
 .pwd-info {
   flex: 1;
@@ -903,23 +903,29 @@ async function pickAppBackup(name: string) {
 .pwd-value-line {
   display: flex;
   align-items: center;
-  gap: 12rpx;
+  gap: 14rpx;
   min-width: 0;
 }
 .saved-pwd {
+  flex: 0 1 auto;
+  min-width: 0;
   font-size: var(--fs-small);
   color: #7d7a70;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.pwd-eye {
+.pwd-toggle {
   flex: none;
   font-size: var(--fs-small);
+  font-weight: 600;
   color: var(--mint-ink);
+  white-space: nowrap;
 }
-.pwd-change {
+.pwd-change-btn {
   flex: none;
+  padding: 8rpx 22rpx;
+  font-size: var(--fs-small);
   white-space: nowrap;
 }
 .pwd-tip {
