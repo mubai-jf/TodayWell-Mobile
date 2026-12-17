@@ -121,15 +121,30 @@ textarea {
   top: 0;
   right: 0;
   bottom: 0;
-  background: rgba(74, 74, 66, 0.32);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 100;
   padding: 40rpx 32rpx;
+  pointer-events: none;
+}
+
+.modal-backdrop {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(74, 74, 66, 0.32);
+  pointer-events: auto;
+  touch-action: none;
+  z-index: 0;
 }
 
 .modal-card {
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
   width: 100%;
   max-height: 86vh;
   overflow-y: auto;

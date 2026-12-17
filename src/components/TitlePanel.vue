@@ -46,7 +46,8 @@ function pick(id: string) {
 </script>
 
 <template>
-  <view class="modal-mask" @click.self="emit('close')">
+  <view class="modal-mask">
+    <view class="modal-backdrop" @click="emit('close')" />
     <view class="modal-card">
       <view class="lvhead">
         <text class="big">Lv.{{ p.level }} {{ titleName }}</text>

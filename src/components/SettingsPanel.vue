@@ -386,7 +386,8 @@ async function pickAppBackup(name: string) {
 </script>
 
 <template>
-  <view class="modal-mask" @click.self="emit('close')">
+  <view class="modal-mask">
+    <view class="modal-backdrop" @click="emit('close')" />
     <view class="modal-card">
       <view class="head-row">
         <text class="h3">备份与设置</text>
@@ -545,7 +546,8 @@ async function pickAppBackup(name: string) {
       <text v-if="error" class="error">{{ error }}</text>
     </view>
 
-    <view v-if="authOpen" class="modal-mask auth-mask" @click.self.stop="authOpen = false">
+    <view v-if="authOpen" class="modal-mask auth-mask">
+      <view class="modal-backdrop" @click="authOpen = false" />
       <view class="modal-card auth-card">
         <view class="head-row">
           <text class="h3">{{ authMode === 'register' ? '注册账号' : '登录账号' }}</text>
@@ -602,7 +604,8 @@ async function pickAppBackup(name: string) {
       </view>
     </view>
 
-    <view v-if="changePwdOpen" class="modal-mask auth-mask" @click.self.stop="changePwdOpen = false">
+    <view v-if="changePwdOpen" class="modal-mask auth-mask">
+      <view class="modal-backdrop" @click="changePwdOpen = false" />
       <view class="modal-card auth-card">
         <view class="head-row">
           <text class="h3">修改密码</text>
@@ -825,6 +828,8 @@ async function pickAppBackup(name: string) {
 }
 .auth-mask {
   z-index: 130;
+}
+.auth-mask .modal-backdrop {
   background: rgba(74, 74, 66, 0.45);
 }
 .auth-card {

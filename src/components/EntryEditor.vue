@@ -205,7 +205,8 @@ function remove() {
 </script>
 
 <template>
-  <view class="modal-mask" @click.self="emit('close')">
+  <view class="modal-mask">
+    <view class="modal-backdrop" @click="emit('close')" />
     <view class="modal-card">
       <view class="head-row">
         <text class="h3">
