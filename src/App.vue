@@ -1,10 +1,18 @@
 <script setup lang="ts">
 import { onLaunch } from '@dcloudio/uni-app'
+import { installPreventPullRefresh } from './lib/preventPullRefresh'
 
-onLaunch(() => {})
+onLaunch(() => {
+  installPreventPullRefresh()
+})
 </script>
 
 <style>
+html,
+body {
+  overscroll-behavior-y: none;
+}
+
 :root,
 page {
   --bg: #fff7ec;
