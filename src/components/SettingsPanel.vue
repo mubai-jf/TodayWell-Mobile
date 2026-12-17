@@ -9,6 +9,7 @@ import { listAppBackupNames, readAppBackupByName, saveAppBackup } from '../servi
 import {
   accountState,
   syncView,
+  savedPassword,
   initCloud,
   translateCloudError,
   loginWithPhone,
@@ -16,6 +17,7 @@ import {
   logoutCloud,
   setSyncEnabledCloud,
   syncNow,
+  changePasswordCloud,
   getServerUrl,
   setServerUrl,
   isValidPhone,
@@ -55,6 +57,12 @@ const authPassword = ref('')
 const authPwdVisible = ref(false)
 const authError = ref('')
 const authBusy = ref(false)
+const pwdShown = ref(false)
+const changePwdOpen = ref(false)
+const newPwd = ref('')
+const newPwdVisible = ref(false)
+const pwdError = ref('')
+const pwdBusy = ref(false)
 const showServerUrl = ref(false)
 const serverUrlInput = ref(getServerUrl())
 
@@ -142,8 +150,34 @@ async function doLogout() {
   try {
     await logoutCloud()
     serverUrlInput.value = getServerUrl()
+    pwdShown.value = false
   } catch (e) {
     error.value = translateCloudError(e)
+  }
+}
+
+function openChangePwd() {
+  newPwd.value = ''
+  newPwdVisible.value = false
+  pwdError.value = ''
+  changePwdOpen.value = true
+}
+
+async function submitChangePwd() {
+  if (!isValidPassword(newPwd.value)) {
+    pwdError.value = '密码需为 6~32 位且不能包含空格'
+    return
+  }
+  pwdBusy.value = true
+  pwdError.value = ''
+  try {
+    await changePasswordCloud(newPwd.value)
+    changePwdOpen.value = false
+    newPwd.value = ''
+  } catch (e) {
+    pwdError.value = translateCloudError(e)
+  } finally {
+    pwdBusy.value = false
   }
 }
 
@@ -422,6 +456,16 @@ async function pickAppBackup(name: string) {
           冲突 {{ syncView.conflicts }} 条（已采用服务端版本，本地版本已留存）
         </text>
       </view>
+      <view v-if="accountState.logged_in" class="srow pwd-row">
+        <text class="srow-label">密码</text>
+        <view class="pwd-show">
+          <text class="saved-pwd">{{ pwdShown ? savedPassword : '••••••' }}</text>
+          <text class="pwd-eye" @click="pwdShown = !pwdShown">
+            {{ pwdShown ? '隐藏' : '显示' }}
+          </text>
+          <text class="link-btn" @click="openChangePwd">修改密码</text>
+        </view>
+      </view>
       <view class="server-row">
         <text class="server-toggle" @click="showServerUrl = !showServerUrl">
           服务地址 {{ showServerUrl ? '▾' : '▸' }}
@@ -570,6 +614,40 @@ async function pickAppBackup(name: string) {
             <text>还没有账号？</text>
             <text class="link-btn" @click="switchAuth('register')">立即注册</text>
           </template>
+        </view>
+      </view>
+    </view>
+
+    <view v-if="changePwdOpen" class="modal-mask auth-mask" @click.self.stop="changePwdOpen = false">
+      <view class="modal-card auth-card">
+        <view class="head-row">
+          <text class="h3">修改密码</text>
+        </view>
+        <view class="field">
+          <text class="label">新密码</text>
+          <view class="pwd-wrap">
+            <input
+              class="input pwd-input"
+              :password="!newPwdVisible"
+              maxlength="32"
+              v-model="newPwd"
+              placeholder="6~32 位新密码"
+            />
+            <text class="pwd-eye" @click="newPwdVisible = !newPwdVisible">
+              {{ newPwdVisible ? '隐藏' : '显示' }}
+            </text>
+          </view>
+        </view>
+        <text class="pwd-tip">
+          当前账号：{{ maskPhone(accountState.phone) }}，修改后下次登录请用新密码
+        </text>
+        <text v-if="pwdError" class="error">{{ pwdError }}</text>
+        <view class="btnrow">
+          <view class="pill ghost" @click="changePwdOpen = false">取消</view>
+          <view class="spacer" />
+          <view class="pill" :class="{ disabled: pwdBusy }" @click="submitChangePwd">
+            {{ pwdBusy ? '请稍候…' : '确认修改' }}
+          </view>
         </view>
       </view>
     </view>
@@ -819,6 +897,25 @@ async function pickAppBackup(name: string) {
   gap: 8rpx;
   font-size: var(--fs-small);
   color: var(--muted);
+}
+.pwd-row {
+  border-bottom: none;
+  padding: 8rpx 0 18rpx;
+}
+.pwd-show {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+}
+.saved-pwd {
+  font-size: var(--fs-small);
+  color: #7d7a70;
+}
+.pwd-tip {
+  display: block;
+  font-size: var(--fs-tiny);
+  color: var(--muted);
+  margin-bottom: 12rpx;
 }
 .disabled {
   opacity: 0.55;

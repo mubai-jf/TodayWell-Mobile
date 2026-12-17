@@ -39,6 +39,8 @@ export const syncView = ref<CloudSyncView>({
   enabled: false,
 })
 
+export const savedPassword = ref('')
+
 /** 服务端有变化时递增，页面监听后刷新界面 */
 export const remoteVersion = ref(0)
 
@@ -58,6 +60,7 @@ export function getTenantId(): string {
 
 export function refreshCloudState(): void {
   accountState.value = repo.getAccountState()
+  savedPassword.value = repo.savedPassword()
   const s = repo.getRepoSyncState()
   syncView.value = {
     syncing: syncRunning,
@@ -197,6 +200,7 @@ export async function changePasswordCloud(password: string): Promise<void> {
   if (!token) throw new Error('NOT_LOGGED_IN')
   await postJson(AUTH_CHANGE_PASSWORD_PATH, token, { password })
   repo.setSavedPassword(password)
+  refreshCloudState()
 }
 
 export async function setServerUrl(url: string): Promise<void> {
