@@ -1,41 +1,407 @@
+<script setup lang="ts">
+import { onHide, onShow } from '@dcloudio/uni-app'
+import { onUnmounted, ref } from 'vue'
+import type { Entry, ProfileState, Title } from '../../types'
+import { countKindsByDate, type KindCounts } from '../../lib/calendar'
+import { nowTimeStr, parseDateParts, shiftMonth, todayStr } from '../../lib/date'
+import { isRestDay } from '../../lib/holidays'
+import { dailyQuote, randomEncourage, restDayEncourage } from '../../lib/quotes'
+import { repo } from '../../services/repo'
+import MonthCalendar from '../../components/MonthCalendar.vue'
+import DayPanel from '../../components/DayPanel.vue'
+import LevelBadge from '../../components/LevelBadge.vue'
+import EntryEditor from '../../components/EntryEditor.vue'
+import TitlePanel from '../../components/TitlePanel.vue'
+import SettingsPanel from '../../components/SettingsPanel.vue'
+
+const now = new Date()
+const today = ref(todayStr(now))
+const viewYear = ref(now.getFullYear())
+const viewMonth = ref(now.getMonth() + 1)
+const selectedDate = ref(todayStr(now))
+const quote = ref(dailyQuote(selectedDate.value))
+
+const counts = ref<Record<string, KindCounts>>({})
+const dayEntries = ref<Entry[]>([])
+const overdue = ref<Entry[]>([])
+const profile = ref<ProfileState>(repo.getProfile())
+
+const showTitles = ref(false)
+const showSettings = ref(false)
+const editor = ref<{ kind: 'todo' | 'note'; date: string; entry: Entry | null } | null>(null)
+const editorKey = ref(0)
+const toast = ref<string | null>(null)
+const levelUp = ref<{ level: number; newTitles: Title[] } | null>(null)
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+let levelUpTimer: ReturnType<typeof setTimeout> | undefined
+let tickTimer: ReturnType<typeof setInterval> | undefined
+
+function refresh() {
+  today.value = todayStr()
+  quote.value = dailyQuote(selectedDate.value)
+  counts.value = countKindsByDate(repo.listMonth(viewYear.value, viewMonth.value))
+  dayEntries.value = repo.listByDate(selectedDate.value)
+  overdue.value =
+    selectedDate.value === today.value
+      ? repo.listOverdue(today.value, nowTimeStr(new Date()))
+      : []
+  profile.value = repo.getProfile()
+}
+
+function selectDate(date: string) {
+  const { year, month } = parseDateParts(date)
+  if (year !== viewYear.value || month !== viewMonth.value) {
+    viewYear.value = year
+    viewMonth.value = month
+  }
+  selectedDate.value = date
+  refresh()
+}
+
+function prevMonth() {
+  const prev = shiftMonth(viewYear.value, viewMonth.value, -1)
+  viewYear.value = prev.year
+  viewMonth.value = prev.month
+  refresh()
+}
+
+function nextMonth() {
+  const next = shiftMonth(viewYear.value, viewMonth.value, 1)
+  viewYear.value = next.year
+  viewMonth.value = next.month
+  refresh()
+}
+
+function goToday() {
+  const d = new Date()
+  viewYear.value = d.getFullYear()
+  viewMonth.value = d.getMonth() + 1
+  selectedDate.value = todayStr(d)
+  refresh()
+}
+
+function showToast(text: string) {
+  toast.value = text
+  if (toastTimer !== undefined) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    toast.value = null
+  }, 2500)
+}
+
+function showLevelUp(newTitles: Title[]) {
+  levelUp.value = { level: profile.value.level, newTitles }
+  if (levelUpTimer !== undefined) clearTimeout(levelUpTimer)
+  levelUpTimer = setTimeout(() => {
+    levelUp.value = null
+  }, 3000)
+}
+
+function onAdd(kind: 'todo' | 'note') {
+  editorKey.value++
+  editor.value = { kind, date: selectedDate.value, entry: null }
+}
+
+function onEdit(entry: Entry) {
+  editorKey.value++
+  editor.value = { kind: entry.kind, date: entry.date, entry }
+}
+
+function onSaved(info: {
+  entry: Entry
+  created: boolean
+  leveledUp: boolean
+  newTitles: Title[]
+}) {
+  if (info.entry.date !== selectedDate.value) {
+    selectDate(info.entry.date)
+  } else {
+    refresh()
+  }
+  if (info.created) {
+    if (info.leveledUp) showLevelUp(info.newTitles)
+    if (isRestDay(info.entry.date)) showToast(restDayEncourage())
+  }
+}
+
+function onDeleted() {
+  refresh()
+}
+
+function onToggle(entry: Entry) {
+  const markingDone = entry.done_at === null
+  try {
+    const res = repo.setDone(entry.id, markingDone)
+    refresh()
+    if (markingDone && res.xpAwarded) showToast(randomEncourage())
+    if (res.leveledUp) showLevelUp(res.newTitles)
+  } catch {
+    uni.showToast({ title: '操作失败，请重试', icon: 'none' })
+  }
+}
+
+function onSelectTitle(titleId: string) {
+  try {
+    profile.value = repo.selectTitle(titleId)
+  } catch {
+    uni.showToast({ title: '这个称呼还没解锁哦', icon: 'none' })
+  }
+}
+
+function scanDue() {
+  const due = repo.scanDueReminders()
+  if (due.length === 0) return
+  refresh()
+  uni.showModal({
+    title: due.length > 1 ? `有 ${due.length} 条到点提醒` : '到点提醒',
+    content: due.map((e) => `· ${e.title}`).join('\n'),
+    showCancel: false,
+    confirmText: '知道了',
+  })
+}
+
+function tick() {
+  const prevToday = today.value
+  refresh()
+  if (today.value !== prevToday) quote.value = dailyQuote(today.value)
+  scanDue()
+}
+
+function startTimer() {
+  if (tickTimer !== undefined) clearInterval(tickTimer)
+  tickTimer = setInterval(tick, 30_000)
+}
+
+function stopTimer() {
+  if (tickTimer !== undefined) {
+    clearInterval(tickTimer)
+    tickTimer = undefined
+  }
+}
+
+onShow(() => {
+  refresh()
+  scanDue()
+  startTimer()
+})
+
+onHide(() => {
+  stopTimer()
+})
+
+onUnmounted(() => {
+  stopTimer()
+  if (toastTimer !== undefined) clearTimeout(toastTimer)
+  if (levelUpTimer !== undefined) clearTimeout(levelUpTimer)
+})
+</script>
+
 <template>
-  <view class="content">
-    <image class="logo" src="/static/logo.png" />
-    <view class="text-area">
-      <text class="title">{{ title }}</text>
+  <view class="page">
+    <view class="topbar">
+      <LevelBadge :profile="profile" @open="showTitles = true" />
+      <view class="gear" @click="showSettings = true">⚙</view>
     </view>
+
+    <view class="month-nav">
+      <view class="nav-btn" @click="prevMonth">‹</view>
+      <view class="month-title">{{ viewYear }} 年 {{ viewMonth }} 月</view>
+      <view class="nav-btn" @click="nextMonth">›</view>
+      <view class="today-btn" @click="goToday">回到今天</view>
+    </view>
+
+    <MonthCalendar
+      :year="viewYear"
+      :month="viewMonth"
+      :today="today"
+      :selected-date="selectedDate"
+      :counts="counts"
+      @select="selectDate"
+    />
+
+    <view class="legend">
+      <view class="legend-item"><view class="dot holiday" />法定假日</view>
+      <view class="legend-item"><view class="dot workday" />调休补班</view>
+      <view class="legend-item"><view class="dot weekend" />周末</view>
+    </view>
+
+    <DayPanel
+      :date="selectedDate"
+      :today="today"
+      :day-entries="dayEntries"
+      :overdue-todos="overdue"
+      @toggle="onToggle"
+      @edit="onEdit"
+      @add="onAdd"
+    />
+
+    <view class="footer">{{ quote }}</view>
+
+    <EntryEditor
+      v-if="editor"
+      :key="editorKey"
+      :kind="editor.kind"
+      :date="editor.date"
+      :entry="editor.entry"
+      @saved="onSaved"
+      @deleted="onDeleted"
+      @close="editor = null"
+    />
+    <TitlePanel
+      v-if="showTitles"
+      :profile="profile"
+      @close="showTitles = false"
+      @select="onSelectTitle"
+    />
+    <SettingsPanel v-if="showSettings" @close="showSettings = false" @changed="refresh" />
+
+    <view v-if="levelUp" class="levelup-toast">
+      <text class="lu-title">升到 Lv.{{ levelUp.level }} 啦！</text>
+      <text v-if="levelUp.newTitles.length > 0" class="lu-sub">
+        解锁新称呼：{{ levelUp.newTitles.map((t) => t.name).join('、') }} · 继续加油呀
+      </text>
+      <text v-else class="lu-sub">继续加油呀</text>
+    </view>
+
+    <view v-if="toast" class="encourage-toast">{{ toast }}</view>
   </view>
 </template>
 
-<script setup lang="ts">
-import { ref } from 'vue'
-const title = ref('Hello')
-</script>
-
-<style>
-.content {
+<style scoped>
+.page {
+  min-height: 100vh;
+  padding: calc(env(safe-area-inset-top) + 24rpx) 24rpx calc(env(safe-area-inset-bottom) + 48rpx);
+  max-width: 900rpx;
+  margin: 0 auto;
+}
+.topbar {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  margin-bottom: 18rpx;
+}
+.gear {
+  width: 76rpx;
+  height: 76rpx;
+  border-radius: 50%;
+  background: #fff;
+  border: 2rpx solid var(--line);
+  box-shadow: var(--shadow);
+  display: flex;
   align-items: center;
   justify-content: center;
-}
-
-.logo {
-  height: 200rpx;
-  width: 200rpx;
-  margin-top: 200rpx;
-  margin-left: auto;
-  margin-right: auto;
-  margin-bottom: 50rpx;
-}
-
-.text-area {
-  display: flex;
-  justify-content: center;
-}
-
-.title {
   font-size: 36rpx;
-  color: #8f8f94;
+  color: #8b8574;
+}
+.month-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18rpx;
+  margin-bottom: 18rpx;
+}
+.nav-btn {
+  width: 64rpx;
+  height: 64rpx;
+  border-radius: 50%;
+  background: #fff;
+  border: 2rpx solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 40rpx;
+  color: #8b8574;
+  line-height: 1;
+}
+.month-title {
+  font-size: 38rpx;
+  font-weight: 700;
+  min-width: 230rpx;
+  text-align: center;
+}
+.today-btn {
+  padding: 8rpx 22rpx;
+  border-radius: 999rpx;
+  background: var(--mint);
+  color: var(--mint-ink);
+  font-size: 24rpx;
+  font-weight: 600;
+}
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 26rpx;
+  padding: 14rpx 8rpx 0;
+  font-size: 22rpx;
+  color: var(--muted);
+}
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 8rpx;
+}
+.dot {
+  width: 18rpx;
+  height: 18rpx;
+  border-radius: 6rpx;
+  border: 2rpx solid transparent;
+}
+.dot.holiday {
+  background: var(--holiday-bg);
+  border-color: var(--holiday-line);
+}
+.dot.workday {
+  background: var(--work-bg);
+  border-color: var(--work-line);
+}
+.dot.weekend {
+  background: #f6d9c6;
+}
+.footer {
+  margin-top: 32rpx;
+  text-align: center;
+  font-size: 26rpx;
+  color: var(--muted);
+  padding: 0 20rpx;
+}
+.levelup-toast {
+  position: fixed;
+  left: 32rpx;
+  right: 32rpx;
+  top: calc(env(safe-area-inset-top) + 24rpx);
+  z-index: 200;
+  background: #fff;
+  border: 2rpx solid var(--mint-deep);
+  border-radius: 24rpx;
+  box-shadow: var(--shadow);
+  padding: 24rpx 28rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+}
+.lu-title {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: var(--mint-ink);
+}
+.lu-sub {
+  font-size: 26rpx;
+  color: #7d7a70;
+}
+.encourage-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 220rpx);
+  transform: translateX(-50%);
+  z-index: 200;
+  max-width: 82vw;
+  background: rgba(74, 74, 66, 0.88);
+  color: #fff;
+  font-size: 28rpx;
+  padding: 18rpx 32rpx;
+  border-radius: 999rpx;
+  text-align: center;
+  line-height: 1.5;
 }
 </style>
