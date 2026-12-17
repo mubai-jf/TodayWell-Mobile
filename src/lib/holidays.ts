@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import data2026 from '../data/holidays/2026.json'
+import { kvGet, kvSet } from './kv'
 
 export type DayMark =
   | { type: 'holiday'; name: string }
@@ -35,8 +36,7 @@ function storageKey(year: number): string {
 
 function loadFromStorage(year: number): HolidayYear | null {
   try {
-    if (typeof localStorage === 'undefined') return null
-    const raw = localStorage.getItem(storageKey(year))
+    const raw = kvGet(storageKey(year))
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<HolidayYear>
     if (parsed && typeof parsed.year === 'number' && parsed.holidays && Array.isArray(parsed.workdays)) {
@@ -103,9 +103,7 @@ export async function ensureYearData(year: number): Promise<boolean> {
       if (!data) return false
       memory[String(year)] = data
       try {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(storageKey(year), JSON.stringify(data))
-        }
+        kvSet(storageKey(year), JSON.stringify(data))
       } catch {
         /* 存储失败不影响本次使用 */
       }

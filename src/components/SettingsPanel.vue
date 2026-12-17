@@ -2,16 +2,132 @@
 import { ref } from 'vue'
 import { pad2 } from '../lib/date'
 import { repo } from '../services/repo'
+import { doneIcon, fontSize, setDoneIcon, setFontSize, type DoneIcon, type FontSize } from '../lib/prefs'
+import { DONE_ICON_SRC } from '../lib/doneIcons'
+import { isAppRuntime } from '../services/notifier'
+import { listAppBackupNames, readAppBackupByName, saveAppBackup } from '../services/appBackup'
 
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'changed'): void
 }>()
 
+const FONT_OPTIONS: { value: FontSize; label: string }[] = [
+  { value: 'small', label: '小' },
+  { value: 'medium', label: '中' },
+  { value: 'large', label: '大' },
+]
+const DONE_ICONS: { value: DoneIcon; label: string }[] = [
+  { value: 'crown', label: '王冠' },
+  { value: 'hundred', label: '100 分打勾' },
+  { value: 'sun', label: '小太阳' },
+]
+
 const exportText = ref('')
 const importText = ref('')
+const pickedFileName = ref('')
+const helpOpen = ref<'' | 'export' | 'import'>('')
 const message = ref('')
 const error = ref('')
+const isApp = isAppRuntime()
+const appBackups = ref<string[]>([])
+const appBackupsLoaded = ref(false)
+
+interface ChosenFile {
+  file?: File
+  name?: string
+  path?: string
+}
+
+function readFileText(file: ChosenFile, fallbackPath?: string): Promise<string> {
+  const f = file.file
+  if (f) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result ?? ''))
+      reader.onerror = () => reject(new Error('READ_FAILED'))
+      reader.readAsText(f, 'utf-8')
+    })
+  }
+  if (!fallbackPath) return Promise.reject(new Error('READ_FAILED'))
+  return fetch(fallbackPath).then((r) => r.text())
+}
+
+function importFromText(text: string) {
+  error.value = ''
+  message.value = ''
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    error.value = '备份格式不正确，请确认选择的是今日事导出的备份文件'
+    return
+  }
+  try {
+    const res = repo.importBackup(raw)
+    message.value = `导入完成：新增 ${res.created} 条，更新 ${res.updated} 条，跳过 ${res.skipped} 条`
+    importText.value = ''
+    pickedFileName.value = ''
+    emit('changed')
+  } catch (e) {
+    const code = e instanceof Error ? e.message : String(e)
+    error.value =
+      code === 'INVALID_BACKUP'
+        ? '备份格式不正确，请确认是今日事导出的备份文件'
+        : `导入失败：${code}`
+  }
+}
+
+function confirmImportText(text: string, fileName: string) {
+  if (!text.trim()) {
+    error.value = fileName ? '备份文件是空的' : '请先粘贴备份 JSON'
+    return
+  }
+  error.value = ''
+  uni.showModal({
+    title: '导入备份',
+    content: '将按 id 合并条目并恢复等级经验，导入过程不会发放经验。确定导入吗？',
+    confirmText: '导入',
+    success: (res) => {
+      if (res.confirm) importFromText(text)
+    },
+  })
+}
+
+function confirmImport() {
+  confirmImportText(importText.value, '')
+}
+
+function toggleHelp(key: 'export' | 'import') {
+  helpOpen.value = helpOpen.value === key ? '' : key
+}
+
+function chooseImportFile() {  error.value = ''
+  message.value = ''
+  uni.chooseFile({
+    count: 1,
+    extension: ['.json'],
+    success: (res) => {
+      const result = res as unknown as {
+        tempFiles?: ChosenFile[]
+        tempFilePaths?: string[]
+      }
+      const chosen = result.tempFiles?.[0] ?? {}
+      const fallbackPath = chosen.path || result.tempFilePaths?.[0]
+      pickedFileName.value = chosen.name ?? ''
+      readFileText(chosen, fallbackPath)
+        .then((text) => {
+          confirmImportText(text, pickedFileName.value)
+        })
+        .catch(() => {
+          error.value = '读取文件失败，请重试'
+        })
+    },
+    fail: () => {
+      /* 用户取消选择 */
+    },
+  })
+}
 
 function todayFileTag(): string {
   const d = new Date()
@@ -50,44 +166,39 @@ function downloadExport() {
   URL.revokeObjectURL(url)
 }
 
-function runImport() {
+async function saveExportFile() {
   error.value = ''
   message.value = ''
-  let raw: unknown
   try {
-    raw = JSON.parse(importText.value)
-  } catch {
-    error.value = '备份格式不正确，请粘贴完整的备份 JSON'
-    return
-  }
-  try {
-    const res = repo.importBackup(raw)
-    message.value = `导入完成：新增 ${res.created} 条，更新 ${res.updated} 条，跳过 ${res.skipped} 条`
-    importText.value = ''
-    emit('changed')
+    if (!exportText.value) {
+      exportText.value = JSON.stringify(repo.exportBackup(), null, 2)
+    }
+    const path = await saveAppBackup(exportText.value)
+    message.value = `备份已保存到：${path}`
   } catch (e) {
-    const code = e instanceof Error ? e.message : String(e)
-    error.value =
-      code === 'INVALID_BACKUP'
-        ? '备份格式不正确，请确认是今日事导出的备份文件'
-        : `导入失败：${code}`
+    error.value = `保存失败：${e instanceof Error ? e.message : String(e)}`
   }
 }
 
-function confirmImport() {
-  if (!importText.value.trim()) {
-    error.value = '请先粘贴备份 JSON'
-    return
-  }
+async function toggleAppBackups() {
   error.value = ''
-  uni.showModal({
-    title: '导入备份',
-    content: '将按 id 合并条目并恢复等级经验，导入过程不会发放经验。确定导入吗？',
-    confirmText: '导入',
-    success: (res) => {
-      if (res.confirm) runImport()
-    },
-  })
+  appBackupsLoaded.value = true
+  try {
+    appBackups.value = await listAppBackupNames()
+  } catch (e) {
+    error.value = `读取备份列表失败：${e instanceof Error ? e.message : String(e)}`
+  }
+}
+
+async function pickAppBackup(name: string) {
+  error.value = ''
+  try {
+    const text = await readAppBackupByName(name)
+    pickedFileName.value = name
+    confirmImportText(text, name)
+  } catch (e) {
+    error.value = `读取备份文件失败：${e instanceof Error ? e.message : String(e)}`
+  }
 }
 </script>
 
@@ -99,15 +210,57 @@ function confirmImport() {
         <view class="pill ghost small" @click="emit('close')">关闭</view>
       </view>
 
+      <view class="srow">
+        <text class="srow-label">字体大小</text>
+        <view class="seg">
+          <view
+            v-for="opt in FONT_OPTIONS"
+            :key="opt.value"
+            class="seg-btn"
+            :class="{ active: fontSize === opt.value }"
+            @click="setFontSize(opt.value)"
+          >
+            {{ opt.label }}
+          </view>
+        </view>
+      </view>
+      <view class="srow">
+        <text class="srow-label">完成图标</text>
+        <view class="seg">
+          <view
+            v-for="opt in DONE_ICONS"
+            :key="opt.value"
+            class="seg-btn icon-btn"
+            :class="{ active: doneIcon === opt.value }"
+            :title="opt.label"
+            @click="setDoneIcon(opt.value)"
+          >
+            <image class="icon-preview" :src="DONE_ICON_SRC[opt.value]" mode="aspectFit" />
+          </view>
+        </view>
+      </view>
+
       <view class="section">
-        <view class="section-title">导出备份</view>
-        <text class="desc">包含全部未删除的条目、等级经验、当前称号与每日记录加分日期。</text>
+        <view class="section-title-row">
+          <text class="section-title">导出备份</text>
+          <view
+            class="help-icon"
+            :class="{ active: helpOpen === 'export' }"
+            @click="toggleHelp('export')"
+          >
+            ?
+          </view>
+        </view>
+        <view v-if="helpOpen === 'export'" class="help-bubble">
+          包含全部未删除的条目、等级经验、当前称号与每日记录加分日期。
+        </view>
         <view class="btn-row">
           <view class="pill" @click="generateExport">生成备份</view>
           <view v-if="exportText" class="pill" @click="copyExport">复制内容</view>
           <!-- #ifdef H5 -->
           <view v-if="exportText" class="pill" @click="downloadExport">下载文件</view>
           <!-- #endif -->
+          <view v-if="isApp" class="pill" @click="saveExportFile">保存为文件</view>
         </view>
         <textarea
           v-if="exportText"
@@ -119,16 +272,49 @@ function confirmImport() {
       </view>
 
       <view class="section">
-        <view class="section-title">导入备份</view>
-        <text class="desc">把备份 JSON 粘贴到下面，导入不会重复发放经验。</text>
+        <view class="section-title-row">
+          <text class="section-title">导入备份</text>
+          <view
+            class="help-icon"
+            :class="{ active: helpOpen === 'import' }"
+            @click="toggleHelp('import')"
+          >
+            ?
+          </view>
+        </view>
+        <view v-if="helpOpen === 'import'" class="help-bubble">
+          选择之前导出的备份 JSON 文件，或把备份文本粘贴到下面；导入不会重复发放经验。
+        </view>
+        <!-- #ifdef H5 -->
+        <view v-if="!isApp" class="btn-row">
+          <view class="pill" @click="chooseImportFile">选择备份文件</view>
+        </view>
+        <text v-if="pickedFileName" class="picked-file">已选择：{{ pickedFileName }}</text>
+        <!-- #endif -->
+        <view v-if="isApp" class="btn-row">
+          <view class="pill" @click="toggleAppBackups">
+            {{ appBackupsLoaded ? '刷新应用内备份' : '选择应用内备份' }}
+          </view>
+        </view>
+        <view v-if="isApp && appBackupsLoaded" class="backup-list">
+          <view
+            v-for="name in appBackups"
+            :key="name"
+            class="backup-item"
+            @click="pickAppBackup(name)"
+          >
+            {{ name }}
+          </view>
+          <text v-if="appBackups.length === 0" class="picked-file">暂无应用内备份文件</text>
+        </view>
         <textarea
           v-model="importText"
           class="input json-area"
-          placeholder="在这里粘贴备份 JSON…"
+          placeholder="或在这里粘贴备份 JSON…"
           maxlength="-1"
         />
         <view class="btn-row">
-          <view class="pill" @click="confirmImport">导入备份</view>
+          <view class="pill" @click="confirmImport">粘贴导入</view>
         </view>
       </view>
 
@@ -146,24 +332,97 @@ function confirmImport() {
   margin-bottom: 12rpx;
 }
 .h3 {
-  font-size: 36rpx;
+  font-size: var(--fs-heading);
   font-weight: 700;
 }
 .small {
   padding: 8rpx 22rpx;
-  font-size: 24rpx;
+  font-size: var(--fs-small);
+}
+.srow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20rpx;
+  padding: 20rpx 0;
+  border-bottom: 2rpx solid #f6f0e4;
+}
+.srow-label {
+  font-size: var(--fs-body);
+  font-weight: 500;
+}
+.seg {
+  display: flex;
+  background: #f6f0e4;
+  border-radius: 14rpx;
+  padding: 4rpx;
+  gap: 4rpx;
+}
+.seg-btn {
+  min-width: 88rpx;
+  padding: 10rpx 18rpx;
+  border-radius: 10rpx;
+  font-size: var(--fs-small);
+  color: #7d7a70;
+  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.seg-btn.active {
+  background: #fff;
+  color: var(--mint-ink);
+  font-weight: 600;
+  box-shadow: 0 2rpx 8rpx rgba(120, 100, 60, 0.12);
+}
+.icon-btn {
+  padding: 8rpx 16rpx;
+}
+.icon-preview {
+  width: 34rpx;
+  height: 34rpx;
 }
 .section {
   margin-top: 26rpx;
 }
-.section-title {
-  font-size: 30rpx;
-  font-weight: 600;
+.section-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
   margin-bottom: 8rpx;
+}
+.section-title {
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+.help-icon {
+  width: 34rpx;
+  height: 34rpx;
+  border-radius: 50%;
+  background: #f4efe4;
+  color: #8b8574;
+  font-size: var(--fs-tiny);
+  line-height: 34rpx;
+  text-align: center;
+  font-weight: 700;
+}
+.help-icon.active {
+  background: var(--mint);
+  color: var(--mint-ink);
+}
+.help-bubble {
+  background: #f8f4ea;
+  border: 2rpx solid var(--line);
+  border-radius: 14rpx;
+  padding: 14rpx 18rpx;
+  font-size: var(--fs-small);
+  color: #7d7a70;
+  line-height: 1.6;
+  margin-bottom: 12rpx;
 }
 .desc {
   display: block;
-  font-size: 24rpx;
+  font-size: var(--fs-small);
   color: var(--muted);
   margin-bottom: 14rpx;
 }
@@ -175,7 +434,7 @@ function confirmImport() {
 }
 .btn-row .pill {
   padding: 10rpx 24rpx;
-  font-size: 26rpx;
+  font-size: var(--fs-small);
 }
 .input {
   width: 100%;
@@ -183,23 +442,43 @@ function confirmImport() {
   border-radius: 16rpx;
   background: #fffdf9;
   padding: 16rpx 18rpx;
-  font-size: 24rpx;
+  font-size: var(--fs-small);
   line-height: 1.5;
   color: var(--ink);
 }
 .json-area {
   height: 220rpx;
 }
+.picked-file {
+  display: block;
+  font-size: var(--fs-small);
+  color: #7d7a70;
+  margin-top: 4rpx;
+}
+.backup-list {
+  margin-top: 6rpx;
+  max-height: 300rpx;
+  overflow-y: auto;
+}
+.backup-item {
+  padding: 16rpx 18rpx;
+  border-radius: 14rpx;
+  background: #fffdf9;
+  border: 2rpx solid var(--line);
+  font-size: var(--fs-small);
+  margin-bottom: 10rpx;
+  word-break: break-all;
+}
 .message {
   display: block;
   margin-top: 16rpx;
-  font-size: 26rpx;
+  font-size: var(--fs-small);
   color: var(--mint-ink);
 }
 .error {
   display: block;
   margin-top: 16rpx;
-  font-size: 26rpx;
+  font-size: var(--fs-small);
   color: #c06262;
 }
 </style>

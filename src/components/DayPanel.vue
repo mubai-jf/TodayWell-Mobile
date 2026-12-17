@@ -171,19 +171,19 @@ const isEmpty = computed(
   flex-wrap: wrap;
 }
 .h3 {
-  font-size: 34rpx;
+  font-size: var(--fs-heading);
   font-weight: 700;
 }
 .hint {
-  font-size: 24rpx;
+  font-size: var(--fs-small);
   color: var(--muted);
 }
 .lunar {
-  font-size: 24rpx;
+  font-size: var(--fs-small);
   color: var(--muted);
 }
 .tag {
-  font-size: 22rpx;
+  font-size: var(--fs-tiny);
   padding: 2rpx 12rpx;
   border-radius: 999rpx;
   background: #f4efe4;
@@ -201,7 +201,7 @@ const isEmpty = computed(
   margin-top: 22rpx;
 }
 .group-title {
-  font-size: 26rpx;
+  font-size: var(--fs-small);
   font-weight: 600;
   color: #7d7a70;
   margin-bottom: 8rpx;
@@ -217,11 +217,11 @@ const isEmpty = computed(
   border-radius: 999rpx;
   background: #f4efe4;
   color: #8b8574;
-  font-size: 22rpx;
+  font-size: var(--fs-tiny);
   padding: 0 8rpx;
 }
 .group-sub {
-  font-size: 22rpx;
+  font-size: var(--fs-tiny);
   font-weight: 400;
   color: var(--muted);
 }
@@ -264,7 +264,7 @@ const isEmpty = computed(
   gap: 6rpx;
 }
 .t {
-  font-size: 30rpx;
+  font-size: var(--fs-body);
   word-break: break-all;
 }
 .item.done .t {
@@ -282,7 +282,7 @@ const isEmpty = computed(
   flex-wrap: wrap;
 }
 .remind-tag {
-  font-size: 22rpx;
+  font-size: var(--fs-tiny);
   color: #b08a3e;
 }
 .note {
@@ -293,7 +293,7 @@ const isEmpty = computed(
   margin-top: 10rpx;
 }
 .note-text {
-  font-size: 28rpx;
+  font-size: var(--fs-body);
   white-space: pre-wrap;
   word-break: break-all;
   line-height: 1.6;
@@ -302,7 +302,7 @@ const isEmpty = computed(
   padding: 40rpx 0 24rpx;
   text-align: center;
   color: var(--muted);
-  font-size: 26rpx;
+  font-size: var(--fs-small);
 }
 .panel-actions {
   display: flex;

@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { onHide, onShow } from '@dcloudio/uni-app'
-import { onUnmounted, ref } from 'vue'
+import { onUnmounted, ref, watch } from 'vue'
 import type { Entry, ProfileState, Title } from '../../types'
 import { countKindsByDate, type KindCounts } from '../../lib/calendar'
 import { nowTimeStr, parseDateParts, shiftMonth, todayStr } from '../../lib/date'
 import { isRestDay } from '../../lib/holidays'
 import { dailyQuote, randomEncourage, restDayEncourage } from '../../lib/quotes'
+import { fontSize } from '../../lib/prefs'
 import { repo } from '../../services/repo'
+import { fireReminderNotificationNow, isAppRuntime } from '../../services/notifier'
 import MonthCalendar from '../../components/MonthCalendar.vue'
 import DayPanel from '../../components/DayPanel.vue'
 import LevelBadge from '../../components/LevelBadge.vue'
@@ -28,6 +30,8 @@ const profile = ref<ProfileState>(repo.getProfile())
 
 const showTitles = ref(false)
 const showSettings = ref(false)
+const showYearPicker = ref(false)
+const showMonthPicker = ref(false)
 const editor = ref<{ kind: 'todo' | 'note'; date: string; entry: Entry | null } | null>(null)
 const editorKey = ref(0)
 const toast = ref<string | null>(null)
@@ -70,6 +74,44 @@ function nextMonth() {
   const next = shiftMonth(viewYear.value, viewMonth.value, 1)
   viewYear.value = next.year
   viewMonth.value = next.month
+  refresh()
+}
+
+const BASE_YEAR = new Date().getFullYear()
+const YEARS = Array.from({ length: 201 }, (_, i) => BASE_YEAR - 100 + i)
+
+watch([showYearPicker, showMonthPicker], ([yearOpen, monthOpen]) => {
+  if (typeof document === 'undefined' || !document.body) return
+  document.body.style.overflow = yearOpen || monthOpen ? 'hidden' : ''
+})
+
+onUnmounted(() => {
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.style.overflow = ''
+  }
+})
+
+function openYearPicker() {
+  showMonthPicker.value = false
+  showYearPicker.value = true
+}
+
+function openMonthPicker() {
+  showYearPicker.value = false
+  showMonthPicker.value = true
+}
+
+function pickYear(year: number) {
+  showYearPicker.value = false
+  if (year === viewYear.value) return
+  viewYear.value = year
+  refresh()
+}
+
+function pickMonth(month: number) {
+  showMonthPicker.value = false
+  if (month === viewMonth.value) return
+  viewMonth.value = month
   refresh()
 }
 
@@ -152,6 +194,10 @@ function scanDue() {
   const due = repo.scanDueReminders()
   if (due.length === 0) return
   refresh()
+  if (isAppRuntime()) {
+    for (const e of due) fireReminderNotificationNow(e)
+    return
+  }
   uni.showModal({
     title: due.length > 1 ? `有 ${due.length} 条到点提醒` : '到点提醒',
     content: due.map((e) => `· ${e.title}`).join('\n'),
@@ -197,7 +243,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <view class="page">
+  <view class="page" :class="'font-' + fontSize">
     <view class="topbar">
       <LevelBadge :profile="profile" @open="showTitles = true" />
       <view class="gear" @click="showSettings = true">⚙</view>
@@ -205,7 +251,10 @@ onUnmounted(() => {
 
     <view class="month-nav">
       <view class="nav-btn" @click="prevMonth">‹</view>
-      <view class="month-title">{{ viewYear }} 年 {{ viewMonth }} 月</view>
+      <view class="month-title">
+        <view class="picker-btn" @click="openYearPicker">{{ viewYear }} 年 ▾</view>
+        <view class="picker-btn" @click="openMonthPicker">{{ viewMonth }} 月 ▾</view>
+      </view>
       <view class="nav-btn" @click="nextMonth">›</view>
       <view class="today-btn" @click="goToday">回到今天</view>
     </view>
@@ -217,6 +266,8 @@ onUnmounted(() => {
       :selected-date="selectedDate"
       :counts="counts"
       @select="selectDate"
+      @prev="prevMonth"
+      @next="nextMonth"
     />
 
     <view class="legend">
@@ -254,6 +305,51 @@ onUnmounted(() => {
       @select="onSelectTitle"
     />
     <SettingsPanel v-if="showSettings" @close="showSettings = false" @changed="refresh" />
+
+    <view v-if="showYearPicker" class="picker-mask">
+      <view
+        class="picker-backdrop"
+        @click="showYearPicker = false"
+        @touchmove.stop.prevent
+      />
+      <view class="picker-card" @click.stop @touchmove.stop>
+        <view class="picker-head">选择年份</view>
+        <scroll-view scroll-y class="year-scroll" :scroll-into-view="'yr-' + viewYear">
+          <view
+            v-for="y in YEARS"
+            :id="'yr-' + y"
+            :key="y"
+            class="year-item"
+            :class="{ sel: y === viewYear }"
+            @click="pickYear(y)"
+          >
+            {{ y }} 年
+          </view>
+        </scroll-view>
+      </view>
+    </view>
+
+    <view v-if="showMonthPicker" class="picker-mask">
+      <view
+        class="picker-backdrop"
+        @click="showMonthPicker = false"
+        @touchmove.stop.prevent
+      />
+      <view class="picker-card" @click.stop @touchmove.stop.prevent>
+        <view class="picker-head">选择月份</view>
+        <view class="month-grid">
+          <view
+            v-for="m in 12"
+            :key="m"
+            class="month-item"
+            :class="{ sel: m === viewMonth }"
+            @click="pickMonth(m)"
+          >
+            {{ m }} 月
+          </view>
+        </view>
+      </view>
+    </view>
 
     <view v-if="levelUp" class="levelup-toast">
       <text class="lu-title">升到 Lv.{{ levelUp.level }} 啦！</text>
@@ -315,17 +411,104 @@ onUnmounted(() => {
   line-height: 1;
 }
 .month-title {
-  font-size: 38rpx;
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+}
+.picker-btn {
+  font-size: var(--fs-title);
   font-weight: 700;
-  min-width: 230rpx;
+  padding: 4rpx 14rpx;
+  border-radius: 14rpx;
+  background: #fff;
+  border: 2rpx solid var(--line);
+  box-shadow: var(--shadow);
+  line-height: 1.3;
+}
+.picker-mask {
+  position: fixed;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 80;
+  padding: 40rpx 32rpx;
+  pointer-events: none;
+}
+.picker-backdrop {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(74, 74, 66, 0.32);
+  touch-action: none;
+  pointer-events: auto;
+}
+.picker-card {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 620rpx;
+  background: #fff;
+  border-radius: 28rpx;
+  padding: 28rpx;
+  box-shadow: var(--shadow);
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  touch-action: pan-y;
+}
+.picker-head {
+  font-size: var(--fs-heading);
+  font-weight: 700;
   text-align: center;
+  margin-bottom: 16rpx;
+}
+.year-scroll {
+  height: 560rpx;
+  overscroll-behavior: contain;
+}
+.year-item {
+  padding: 18rpx 0;
+  text-align: center;
+  font-size: var(--fs-body);
+  border-radius: 14rpx;
+  color: var(--ink);
+}
+.year-item.sel {
+  background: var(--mint);
+  color: var(--mint-ink);
+  font-weight: 700;
+}
+.month-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14rpx;
+}
+.month-item {
+  width: calc((100% - 42rpx) / 4);
+  padding: 20rpx 0;
+  text-align: center;
+  border-radius: 16rpx;
+  background: #fffdf9;
+  border: 2rpx solid var(--line);
+  font-size: var(--fs-body);
+}
+.month-item.sel {
+  background: var(--mint);
+  border-color: var(--mint-deep);
+  color: var(--mint-ink);
+  font-weight: 700;
 }
 .today-btn {
   padding: 8rpx 22rpx;
   border-radius: 999rpx;
   background: var(--mint);
   color: var(--mint-ink);
-  font-size: 24rpx;
+  font-size: var(--fs-small);
   font-weight: 600;
 }
 .legend {
@@ -333,7 +516,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 26rpx;
   padding: 14rpx 8rpx 0;
-  font-size: 22rpx;
+  font-size: var(--fs-tiny);
   color: var(--muted);
 }
 .legend-item {
@@ -361,7 +544,7 @@ onUnmounted(() => {
 .footer {
   margin-top: 32rpx;
   text-align: center;
-  font-size: 26rpx;
+  font-size: var(--fs-small);
   color: var(--muted);
   padding: 0 20rpx;
 }
@@ -381,12 +564,12 @@ onUnmounted(() => {
   gap: 8rpx;
 }
 .lu-title {
-  font-size: 32rpx;
+  font-size: var(--fs-heading);
   font-weight: 700;
   color: var(--mint-ink);
 }
 .lu-sub {
-  font-size: 26rpx;
+  font-size: var(--fs-small);
   color: #7d7a70;
 }
 .encourage-toast {
@@ -398,7 +581,7 @@ onUnmounted(() => {
   max-width: 82vw;
   background: rgba(74, 74, 66, 0.88);
   color: #fff;
-  font-size: 28rpx;
+  font-size: var(--fs-body);
   padding: 18rpx 32rpx;
   border-radius: 999rpx;
   text-align: center;

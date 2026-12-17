@@ -91,12 +91,12 @@ function pick(id: string) {
   margin-bottom: 8rpx;
 }
 .lvhead .big {
-  font-size: 40rpx;
+  font-size: var(--fs-title);
   font-weight: 700;
 }
 .lvhead .small,
 .lvhead.sub {
-  font-size: 24rpx;
+  font-size: var(--fs-small);
   color: var(--muted);
 }
 .barwrap {
@@ -119,17 +119,17 @@ function pick(id: string) {
   padding: 18rpx 20rpx;
 }
 .quota-line {
-  font-size: 26rpx;
+  font-size: var(--fs-small);
   font-weight: 600;
 }
 .quota-rule {
-  font-size: 22rpx;
+  font-size: var(--fs-tiny);
   color: var(--muted);
   margin-top: 6rpx;
 }
 .quota-warn {
   margin-top: 8rpx;
-  font-size: 22rpx;
+  font-size: var(--fs-tiny);
   color: var(--work-ink);
 }
 .chips {
@@ -155,15 +155,15 @@ function pick(id: string) {
   opacity: 0.45;
 }
 .chip-name {
-  font-size: 26rpx;
+  font-size: var(--fs-small);
   font-weight: 600;
 }
 .chip-lv {
-  font-size: 20rpx;
+  font-size: var(--fs-tiny);
   color: var(--muted);
 }
 .lk {
-  font-size: 20rpx;
+  font-size: var(--fs-tiny);
 }
 .btnrow {
   display: flex;

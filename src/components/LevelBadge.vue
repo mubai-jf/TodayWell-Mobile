@@ -67,7 +67,7 @@ const ratio = computed(() => `${Math.round(progress.value * 100)}%`)
   gap: 8rpx;
 }
 .lvl-name {
-  font-size: 26rpx;
+  font-size: var(--fs-small);
   font-weight: 600;
 }
 .lvl-bar {
@@ -83,7 +83,7 @@ const ratio = computed(() => `${Math.round(progress.value * 100)}%`)
   border-radius: 999rpx;
 }
 .max {
-  font-size: 20rpx;
+  font-size: var(--fs-tiny);
   color: var(--mint-ink);
   background: var(--mint);
   border-radius: 999rpx;

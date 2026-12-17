@@ -35,6 +35,33 @@ page {
   font-size: 28rpx;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  --fs-body: 30rpx;
+  --fs-small: 24rpx;
+  --fs-tiny: 22rpx;
+  --fs-cal-day: 32rpx;
+  --fs-cal-sub: 20rpx;
+  --fs-title: 38rpx;
+  --fs-heading: 34rpx;
+}
+
+.font-medium {
+  --fs-body: 34rpx;
+  --fs-small: 27rpx;
+  --fs-tiny: 25rpx;
+  --fs-cal-day: 36rpx;
+  --fs-cal-sub: 23rpx;
+  --fs-title: 42rpx;
+  --fs-heading: 38rpx;
+}
+
+.font-large {
+  --fs-body: 38rpx;
+  --fs-small: 30rpx;
+  --fs-tiny: 28rpx;
+  --fs-cal-day: 40rpx;
+  --fs-cal-sub: 26rpx;
+  --fs-title: 46rpx;
+  --fs-heading: 42rpx;
 }
 
 view,
@@ -51,7 +78,7 @@ textarea {
   justify-content: center;
   padding: 14rpx 30rpx;
   border-radius: 999rpx;
-  font-size: 28rpx;
+  font-size: var(--fs-body);
   font-weight: 600;
   border: 2rpx solid var(--line);
   background: #fff;

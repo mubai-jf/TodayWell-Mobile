@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { Entry, EntryPatch, Title } from '../types'
 import { pad2 } from '../lib/date'
 import { repo } from '../services/repo'
+import { scheduleReminderNotification } from '../services/notifier'
 
 const props = defineProps<{
   kind: 'todo' | 'note'
@@ -55,8 +56,7 @@ function currentTime(): string {
 const title = ref(props.entry?.title ?? '')
 const content = ref(props.entry?.content ?? '')
 const date = ref(props.entry?.date ?? props.date)
-const timeOn = ref(!!props.entry?.time)
-const timeVal = ref(props.entry?.time ?? '09:00')
+const timeVal = ref(props.entry?.time ?? '')
 
 const reminderOn = ref(props.entry ? props.entry.reminder_at !== null : false)
 const initialReminder =
@@ -93,11 +93,6 @@ function onReminderTimeChange(e: { detail: { value: string } }) {
   reminderTime.value = e.detail.value
 }
 
-function toggleTime() {
-  timeOn.value = !timeOn.value
-  if (timeOn.value && !timeVal.value) timeVal.value = currentTime()
-}
-
 function toggleReminder() {
   const turningOn = !reminderOn.value
   reminderOn.value = turningOn
@@ -130,22 +125,24 @@ function save() {
       if (props.entry) {
         const patch: EntryPatch = {
           date: date.value,
-          time: timeOn.value ? timeVal.value : null,
+          time: timeVal.value || null,
           title: t,
         }
         if (!props.entry || reminderAt !== props.entry.reminder_at || reminderTouched.value) {
           patch.reminder_at = reminderAt
         }
         const saved = repo.update(props.entry.id, patch)
+        scheduleReminderNotification(saved)
         emit('saved', { entry: saved, created: false, leveledUp: false, newTitles: [] })
       } else {
         const res = repo.create({
           kind: 'todo',
           date: date.value,
-          time: timeOn.value ? timeVal.value : null,
+          time: timeVal.value || null,
           title: t,
           reminder_at: reminderAt,
         })
+        scheduleReminderNotification(res.entry)
         emit('saved', {
           entry: res.entry,
           created: true,
@@ -160,10 +157,10 @@ function save() {
         return
       }
       if (props.entry) {
-        const saved = repo.update(props.entry.id, { content: text, date: date.value })
+        const saved = repo.update(props.entry.id, { content: text })
         emit('saved', { entry: saved, created: false, leveledUp: false, newTitles: [] })
       } else {
-        const res = repo.create({ kind: 'note', date: date.value, content: text })
+        const res = repo.create({ kind: 'note', date: props.date, content: text })
         emit('saved', {
           entry: res.entry,
           created: true,
@@ -231,12 +228,13 @@ function remove() {
           </view>
           <view class="field">
             <text class="label">计划完成时刻（可选）</text>
-            <view class="time-row">
-              <view class="switch" :class="{ on: timeOn }" @click="toggleTime" />
-              <picker v-if="timeOn" mode="time" :value="timeVal" @change="onTimeChange">
-                <view class="picker-box">{{ timeVal }}</view>
+            <view class="time-picker-wrap">
+              <picker class="time-picker" mode="time" :value="timeVal || currentTime()" @change="onTimeChange">
+                <view class="picker-box" :class="{ placeholder: !timeVal }">
+                  {{ timeVal || '不设时刻' }}
+                </view>
               </picker>
-              <text v-else class="muted-text">不设时刻</text>
+              <view v-if="timeVal" class="clear-time" @click="timeVal = ''">×</view>
             </view>
           </view>
         </view>
@@ -283,12 +281,6 @@ function remove() {
             auto-height
           />
         </view>
-        <view class="field">
-          <text class="label">所属日期</text>
-          <picker mode="date" :value="date" @change="onDateChange">
-            <view class="picker-box">{{ date }}</view>
-          </picker>
-        </view>
       </template>
 
       <text v-if="error" class="error">{{ error }}</text>
@@ -310,7 +302,7 @@ function remove() {
   margin-bottom: 24rpx;
 }
 .h3 {
-  font-size: 36rpx;
+  font-size: var(--fs-heading);
   font-weight: 700;
 }
 .field {
@@ -325,7 +317,7 @@ function remove() {
 }
 .label {
   display: block;
-  font-size: 26rpx;
+  font-size: var(--fs-small);
   color: #7d7a70;
   margin-bottom: 10rpx;
 }
@@ -333,7 +325,7 @@ function remove() {
   margin-bottom: 0;
 }
 .char-count {
-  font-size: 22rpx;
+  font-size: var(--fs-tiny);
   color: var(--muted);
 }
 .input {
@@ -342,7 +334,7 @@ function remove() {
   border-radius: 16rpx;
   background: #fffdf9;
   padding: 18rpx 20rpx;
-  font-size: 30rpx;
+  font-size: var(--fs-body);
   line-height: 1.5;
   color: var(--ink);
 }
@@ -371,18 +363,32 @@ function remove() {
   border-radius: 14rpx;
   background: #fffdf9;
   padding: 14rpx 18rpx;
-  font-size: 28rpx;
+  font-size: var(--fs-body);
   color: var(--ink);
   text-align: center;
 }
-.time-row {
+.time-picker-wrap {
   display: flex;
   align-items: center;
-  gap: 16rpx;
+  gap: 10rpx;
 }
-.muted-text {
-  font-size: 24rpx;
+.time-picker {
+  flex: 1;
+  min-width: 0;
+}
+.picker-box.placeholder {
   color: var(--muted);
+}
+.clear-time {
+  flex: none;
+  width: 40rpx;
+  height: 40rpx;
+  border-radius: 50%;
+  background: #f1ebdd;
+  color: #8b8574;
+  font-size: 28rpx;
+  line-height: 38rpx;
+  text-align: center;
 }
 .switch {
   flex: none;
@@ -414,7 +420,7 @@ function remove() {
   display: flex;
   align-items: center;
   gap: 8rpx;
-  font-size: 24rpx;
+  font-size: var(--fs-small);
   color: var(--muted);
   margin-bottom: 20rpx;
 }
@@ -425,13 +431,13 @@ function remove() {
 .tip {
   display: block;
   margin-top: 8rpx;
-  font-size: 22rpx;
+  font-size: var(--fs-tiny);
   color: var(--muted);
 }
 .error {
   display: block;
   color: #c06262;
-  font-size: 26rpx;
+  font-size: var(--fs-small);
   margin-bottom: 16rpx;
 }
 .btnrow {
