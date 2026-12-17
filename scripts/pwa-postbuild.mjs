@@ -16,7 +16,7 @@ for (const name of ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png']) {
   cpSync(resolve(root, 'src/static/icons', name), resolve(dist, 'static/icons', name))
 }
 
-const sw = `const CACHE = 'todaywell-h5-v1'
+const sw = `const CACHE = 'todaywell-h5-v2'
 const CORE = ['./', './index.html']
 
 self.addEventListener('install', (event) => {
