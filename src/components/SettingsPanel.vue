@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { pad2 } from '../lib/date'
 import { repo } from '../services/repo'
 import { doneIcon, fontSize, setDoneIcon, setFontSize, type DoneIcon, type FontSize } from '../lib/prefs'
 import { DONE_ICON_SRC } from '../lib/doneIcons'
+import { lockPageScroll, unlockPageScroll } from '../lib/scrollLock'
 import { isAppRuntime } from '../services/notifier'
 import { listAppBackupNames, readAppBackupByName, saveAppBackup } from '../services/appBackup'
 import {
@@ -18,8 +19,6 @@ import {
   setSyncEnabledCloud,
   syncNow,
   changePasswordCloud,
-  getServerUrl,
-  setServerUrl,
   isValidPhone,
   isValidPassword,
 } from '../services/cloud'
@@ -63,10 +62,16 @@ const newPwd = ref('')
 const newPwdVisible = ref(false)
 const pwdError = ref('')
 const pwdBusy = ref(false)
-const showServerUrl = ref(false)
-const serverUrlInput = ref(getServerUrl())
 
 initCloud()
+
+onMounted(() => {
+  lockPageScroll()
+})
+
+onUnmounted(() => {
+  unlockPageScroll()
+})
 
 function maskPhone(phone: string | null): string {
   if (!phone) return ''
@@ -149,7 +154,6 @@ async function doLogout() {
   error.value = ''
   try {
     await logoutCloud()
-    serverUrlInput.value = getServerUrl()
     pwdShown.value = false
   } catch (e) {
     error.value = translateCloudError(e)
@@ -207,16 +211,6 @@ async function onSyncNow() {
   error.value = ''
   try {
     await syncNow()
-  } catch (e) {
-    error.value = translateCloudError(e)
-  }
-}
-
-async function saveServerUrl() {
-  error.value = ''
-  try {
-    await setServerUrl(serverUrlInput.value)
-    serverUrlInput.value = getServerUrl()
   } catch (e) {
     error.value = translateCloudError(e)
   }
@@ -457,26 +451,16 @@ async function pickAppBackup(name: string) {
         </text>
       </view>
       <view v-if="accountState.logged_in" class="srow pwd-row">
-        <text class="srow-label">密码</text>
-        <view class="pwd-show">
-          <text class="saved-pwd">{{ pwdShown ? savedPassword : '••••••' }}</text>
-          <text class="pwd-eye" @click="pwdShown = !pwdShown">
-            {{ pwdShown ? '隐藏' : '显示' }}
-          </text>
-          <text class="link-btn" @click="openChangePwd">修改密码</text>
+        <view class="pwd-info">
+          <text class="srow-label">密码</text>
+          <view class="pwd-value-line">
+            <text class="saved-pwd">{{ pwdShown ? savedPassword : '••••••' }}</text>
+            <text class="pwd-eye" @click="pwdShown = !pwdShown">
+              {{ pwdShown ? '隐藏' : '显示' }}
+            </text>
+          </view>
         </view>
-      </view>
-      <view class="server-row">
-        <text class="server-toggle" @click="showServerUrl = !showServerUrl">
-          服务地址 {{ showServerUrl ? '▾' : '▸' }}
-        </text>
-        <input
-          v-if="showServerUrl"
-          class="input server-input"
-          v-model="serverUrlInput"
-          placeholder="https://demo.tanovo.com/etproxy/yudao"
-          @blur="saveServerUrl"
-        />
+        <text class="link-btn pwd-change" @click="openChangePwd">修改密码</text>
       </view>
 
       <view class="section">
@@ -901,15 +885,37 @@ async function pickAppBackup(name: string) {
 .pwd-row {
   border-bottom: none;
   padding: 8rpx 0 18rpx;
-}
-.pwd-show {
-  display: flex;
   align-items: center;
   gap: 16rpx;
+}
+.pwd-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6rpx;
+}
+.pwd-value-line {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  min-width: 0;
 }
 .saved-pwd {
   font-size: var(--fs-small);
   color: #7d7a70;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pwd-eye {
+  flex: none;
+  font-size: var(--fs-small);
+  color: var(--mint-ink);
+}
+.pwd-change {
+  flex: none;
+  white-space: nowrap;
 }
 .pwd-tip {
   display: block;

@@ -7,6 +7,7 @@ import { nowTimeStr, parseDateParts, shiftMonth, todayStr } from '../../lib/date
 import { isRestDay } from '../../lib/holidays'
 import { dailyQuote, randomEncourage, restDayEncourage } from '../../lib/quotes'
 import { fontSize } from '../../lib/prefs'
+import { lockPageScroll, unlockPageScroll } from '../../lib/scrollLock'
 import { repo } from '../../services/repo'
 import { fireReminderNotificationNow, isAppRuntime } from '../../services/notifier'
 import { remoteVersion, startAutoSync, stopAutoSync } from '../../services/cloud'
@@ -81,9 +82,17 @@ function nextMonth() {
 const BASE_YEAR = new Date().getFullYear()
 const YEARS = Array.from({ length: 201 }, (_, i) => BASE_YEAR - 100 + i)
 
+let pickerScrollLocked = false
+
 watch([showYearPicker, showMonthPicker], ([yearOpen, monthOpen]) => {
-  if (typeof document === 'undefined' || !document.body) return
-  document.body.style.overflow = yearOpen || monthOpen ? 'hidden' : ''
+  const open = yearOpen || monthOpen
+  if (open && !pickerScrollLocked) {
+    pickerScrollLocked = true
+    lockPageScroll()
+  } else if (!open && pickerScrollLocked) {
+    pickerScrollLocked = false
+    unlockPageScroll()
+  }
 })
 
 watch(remoteVersion, () => {
@@ -91,8 +100,9 @@ watch(remoteVersion, () => {
 })
 
 onUnmounted(() => {
-  if (typeof document !== 'undefined' && document.body) {
-    document.body.style.overflow = ''
+  if (pickerScrollLocked) {
+    pickerScrollLocked = false
+    unlockPageScroll()
   }
 })
 

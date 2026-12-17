@@ -44,6 +44,14 @@ page {
   --fs-heading: 34rpx;
 }
 
+body.modal-scroll-lock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
 .font-medium {
   --fs-body: 34rpx;
   --fs-small: 27rpx;
@@ -125,6 +133,7 @@ textarea {
   width: 100%;
   max-height: 86vh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: #fff;
   border-radius: 28rpx;
   padding: 36rpx 32rpx;

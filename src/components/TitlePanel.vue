@@ -1,12 +1,21 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import type { ProfileState } from '../types'
+import { lockPageScroll, unlockPageScroll } from '../lib/scrollLock'
 
 const props = defineProps<{ profile: ProfileState }>()
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'select', titleId: string): void
 }>()
+
+onMounted(() => {
+  lockPageScroll()
+})
+
+onUnmounted(() => {
+  unlockPageScroll()
+})
 
 const p = computed(() => props.profile)
 const titleName = computed(

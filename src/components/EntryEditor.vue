@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { Entry, EntryPatch, Title } from '../types'
 import { pad2 } from '../lib/date'
+import { lockPageScroll, unlockPageScroll } from '../lib/scrollLock'
 import { repo } from '../services/repo'
 import { scheduleReminderNotification } from '../services/notifier'
 
@@ -29,6 +30,14 @@ const ERRORS: Record<string, string> = {
   INVALID_TIME: '时刻不正确',
   ENTRY_NOT_FOUND: '这条记录已经不存在了',
 }
+
+onMounted(() => {
+  lockPageScroll()
+})
+
+onUnmounted(() => {
+  unlockPageScroll()
+})
 
 function mapError(e: unknown): string {
   const code = e instanceof Error ? e.message : String(e)
