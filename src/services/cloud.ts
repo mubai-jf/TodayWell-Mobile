@@ -110,6 +110,52 @@ function clearAuthCookie(): void {
   }
 }
 
+const AUTH_URL_PARAM = 'tw_auth'
+
+function readAuthFromUrl(): { phone: string; token: string } | null {
+  if (typeof location === 'undefined' || typeof URLSearchParams === 'undefined') return null
+  try {
+    const raw = new URLSearchParams(location.search).get(AUTH_URL_PARAM)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { phone?: unknown; token?: unknown }
+    if (
+      parsed &&
+      typeof parsed.phone === 'string' &&
+      typeof parsed.token === 'string' &&
+      parsed.phone.length > 0 &&
+      parsed.token.length > 0
+    ) {
+      return { phone: parsed.phone, token: parsed.token }
+    }
+  } catch {
+    /* 忽略损坏参数 */
+  }
+  return null
+}
+
+function syncAuthToUrl(phone: string | null, token: string | null): void {
+  if (
+    typeof location === 'undefined' ||
+    typeof history === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URLSearchParams === 'undefined' ||
+    typeof history.replaceState !== 'function'
+  ) {
+    return
+  }
+  try {
+    const url = new URL(location.href)
+    if (phone && token) {
+      url.searchParams.set(AUTH_URL_PARAM, JSON.stringify({ phone, token }))
+    } else {
+      url.searchParams.delete(AUTH_URL_PARAM)
+    }
+    history.replaceState(history.state, '', url.toString())
+  } catch {
+    /* 忽略地址栏更新失败 */
+  }
+}
+
 export function refreshCloudState(): void {
   accountState.value = repo.getAccountState()
   savedPassword.value = repo.savedPassword()
@@ -220,6 +266,7 @@ async function authRequest(path: string, phone: string, password: string): Promi
   repo.storeSession(p, token, password)
   repo.setSyncEnabled(true)
   writeAuthCookie(p, token, password)
+  syncAuthToUrl(p, token)
   refreshCloudState()
   void syncNow()
   return accountState.value
@@ -244,6 +291,7 @@ export async function logoutCloud(): Promise<void> {
   }
   repo.clearSession()
   clearAuthCookie()
+  syncAuthToUrl(null, null)
   if (debounceTimer !== undefined) clearTimeout(debounceTimer)
   refreshCloudState()
 }
@@ -306,6 +354,7 @@ export async function syncNow(): Promise<CloudSyncView> {
     if (msg === '登录已过期，请重新登录') {
       repo.clearSession()
       clearAuthCookie()
+      syncAuthToUrl(null, null)
     }
   } finally {
     syncRunning = false
@@ -335,16 +384,33 @@ export function initCloud(): void {
       try {
         repo.storeSession(saved.phone, saved.token, saved.password)
         repo.setSyncEnabled(true)
+        syncAuthToUrl(saved.phone, saved.token)
         refreshCloudState()
         void syncNow()
         return
       } catch {
-        /* Cookie 恢复失败时保持未登录 */
+        /* Cookie 恢复失败时继续尝试 URL 参数 */
+      }
+    }
+    const fromUrl = readAuthFromUrl()
+    if (fromUrl) {
+      try {
+        repo.storeSession(fromUrl.phone, fromUrl.token, '')
+        repo.setSyncEnabled(true)
+        writeAuthCookie(fromUrl.phone, fromUrl.token, '')
+        refreshCloudState()
+        void syncNow()
+        return
+      } catch {
+        /* URL 恢复失败时保持未登录 */
       }
     }
   } else {
     const token = repo.getAuthToken()
-    if (token && acc.phone) writeAuthCookie(acc.phone, token, repo.savedPassword())
+    if (token && acc.phone) {
+      writeAuthCookie(acc.phone, token, repo.savedPassword())
+      syncAuthToUrl(acc.phone, token)
+    }
   }
   refreshCloudState()
 }
