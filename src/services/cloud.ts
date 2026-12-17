@@ -1,0 +1,291 @@
+import { ref } from 'vue'
+import {
+  repo,
+  type AccountViewState,
+  type SyncResponse,
+} from './repo'
+
+export const DEFAULT_SERVER_URL = 'https://demo.tanovo.com/etproxy/yudao'
+export const DEFAULT_TENANT_ID = '1'
+
+const AUTH_REGISTER_PATH = '/app-api/todaywell/auth/register'
+const AUTH_LOGIN_PATH = '/app-api/todaywell/auth/login'
+const AUTH_LOGOUT_PATH = '/app-api/todaywell/auth/logout'
+const AUTH_CHANGE_PASSWORD_PATH = '/app-api/todaywell/auth/change-password'
+const SYNC_PATH = '/app-api/todaywell/sync'
+const REQUEST_TIMEOUT_MS = 10_000
+const PERIODIC_INTERVAL_MS = 300_000
+const DEBOUNCE_MS = 3_000
+
+export interface CloudSyncView {
+  syncing: boolean
+  lastSyncAt: number | null
+  lastError: string
+  conflicts: number
+  enabled: boolean
+}
+
+export const accountState = ref<AccountViewState>({
+  logged_in: false,
+  phone: null,
+  sync_enabled: false,
+})
+
+export const syncView = ref<CloudSyncView>({
+  syncing: false,
+  lastSyncAt: null,
+  lastError: '',
+  conflicts: 0,
+  enabled: false,
+})
+
+/** 服务端有变化时递增，页面监听后刷新界面 */
+export const remoteVersion = ref(0)
+
+let syncRunning = false
+let debounceTimer: ReturnType<typeof setTimeout> | undefined
+let periodicTimer: ReturnType<typeof setInterval> | undefined
+let listenerBound = false
+
+export function getServerUrl(): string {
+  const configured = repo.getServerUrl()
+  return (configured || DEFAULT_SERVER_URL).replace(/\/+$/, '')
+}
+
+export function getTenantId(): string {
+  return repo.getTenantId() || DEFAULT_TENANT_ID
+}
+
+export function refreshCloudState(): void {
+  accountState.value = repo.getAccountState()
+  const s = repo.getRepoSyncState()
+  syncView.value = {
+    syncing: syncRunning,
+    lastSyncAt: s.last_sync_at,
+    lastError: s.last_error,
+    conflicts: s.conflicts,
+    enabled: s.enabled,
+  }
+}
+
+export function isEligibleForSync(): boolean {
+  const acc = repo.getAccountState()
+  return acc.logged_in && acc.sync_enabled && repo.getAuthToken() !== null
+}
+
+export function isCloudEligible(): boolean {
+  return isEligibleForSync()
+}
+
+interface Envelope {
+  code?: number
+  msg?: string
+  data?: unknown
+}
+
+async function postJson(
+  path: string,
+  token: string | null,
+  body: unknown,
+): Promise<unknown> {
+  const url = `${getServerUrl()}${path}`
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : undefined
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'tenant-id': getTenantId(),
+  }
+  if (token) headers.Authorization = `Bearer ${token}`
+  let resp: Response
+  try {
+    resp = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: controller?.signal,
+    })
+  } catch (e) {
+    throw new Error(`无法连接服务器：${e instanceof Error ? e.message : String(e)}`)
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+  const text = await resp.text()
+  let envelope: Envelope
+  try {
+    envelope = JSON.parse(text) as Envelope
+  } catch {
+    throw new Error(`服务器响应不是合法 JSON：${text.slice(0, 80) || '（空响应）'}`)
+  }
+  const code = typeof envelope.code === 'number' ? envelope.code : -1
+  if (code === 0) return envelope.data
+  if (code === 401) throw new Error('UNAUTHORIZED')
+  const msg = (envelope.msg ?? '').trim()
+  throw new Error(msg || `请求失败（code=${code}）`)
+}
+
+export function translateCloudError(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err)
+  if (text.includes('PHONE_EXISTS') || text.includes('手机号已被注册')) {
+    return '该手机号已注册，请直接登录'
+  }
+  if (text.includes('INVALID_CREDENTIALS') || text.includes('手机号或密码不正确')) {
+    return '手机号或密码不正确'
+  }
+  if (text.includes('INVALID_PHONE') || text.includes('手机号格式不正确')) {
+    return '手机号格式不正确'
+  }
+  if (text.includes('INVALID_PASSWORD') || text.includes('6~32 位')) {
+    return '密码需为 6~32 位且不能包含空格'
+  }
+  if (text.includes('NOT_LOGGED_IN')) return '请先登录'
+  if (text.includes('UNAUTHORIZED') || text.includes('账号未登录')) {
+    return '登录已过期，请重新登录'
+  }
+  return text
+}
+
+export function isValidPhone(phone: string): boolean {
+  return /^1[3-9]\d{9}$/.test(phone)
+}
+
+export function isValidPassword(password: string): boolean {
+  const len = [...password].length
+  return len >= 6 && len <= 32 && !/\s/.test(password)
+}
+
+async function authRequest(path: string, phone: string, password: string): Promise<AccountViewState> {
+  const p = phone.trim()
+  if (!isValidPhone(p)) throw new Error('INVALID_PHONE')
+  if (!isValidPassword(password)) throw new Error('INVALID_PASSWORD')
+  const data = (await postJson(path, null, { mobile: p, password })) as {
+    accessToken?: string
+  } | null
+  const token = data?.accessToken ?? ''
+  if (!token) throw new Error('服务器未返回登录令牌')
+  repo.storeSession(p, token, password)
+  repo.setSyncEnabled(true)
+  refreshCloudState()
+  void syncNow()
+  return accountState.value
+}
+
+export async function registerWithPhone(phone: string, password: string): Promise<AccountViewState> {
+  return authRequest(AUTH_REGISTER_PATH, phone, password)
+}
+
+export async function loginWithPhone(phone: string, password: string): Promise<AccountViewState> {
+  return authRequest(AUTH_LOGIN_PATH, phone, password)
+}
+
+export async function logoutCloud(): Promise<void> {
+  const token = repo.getAuthToken()
+  if (token) {
+    try {
+      await postJson(AUTH_LOGOUT_PATH, token, {})
+    } catch {
+      /* 退出尽力而为，不影响本地清理 */
+    }
+  }
+  repo.clearSession()
+  if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+  refreshCloudState()
+}
+
+export async function changePasswordCloud(password: string): Promise<void> {
+  if (!isValidPassword(password)) throw new Error('INVALID_PASSWORD')
+  const token = repo.getAuthToken()
+  if (!token) throw new Error('NOT_LOGGED_IN')
+  await postJson(AUTH_CHANGE_PASSWORD_PATH, token, { password })
+  repo.setSavedPassword(password)
+}
+
+export async function setServerUrl(url: string): Promise<void> {
+  const trimmed = url.trim()
+  repo.setServerUrl(trimmed === DEFAULT_SERVER_URL ? '' : trimmed)
+  refreshCloudState()
+}
+
+export function setSyncEnabledCloud(enabled: boolean): AccountViewState {
+  const state = repo.setSyncEnabled(enabled)
+  refreshCloudState()
+  if (enabled) void syncNow()
+  return state
+}
+
+function normalizeSyncResponse(data: unknown): SyncResponse {
+  const d = (data ?? {}) as Partial<SyncResponse>
+  return {
+    cursor: typeof d.cursor === 'number' ? d.cursor : 0,
+    entries: Array.isArray(d.entries) ? d.entries : [],
+    profile: d.profile ?? null,
+    accepted: Array.isArray(d.accepted) ? d.accepted : [],
+    conflicts: Array.isArray(d.conflicts) ? d.conflicts : [],
+    profile_conflict: d.profile_conflict ?? null,
+  }
+}
+
+export async function syncNow(): Promise<CloudSyncView> {
+  if (syncRunning) return syncView.value
+  const acc = repo.getAccountState()
+  const token = repo.getAuthToken()
+  if (!acc.logged_in || !acc.sync_enabled || !token) {
+    refreshCloudState()
+    return syncView.value
+  }
+  syncRunning = true
+  refreshCloudState()
+  try {
+    const { request, snapshot } = repo.prepareSyncRequest()
+    const data = await postJson(SYNC_PATH, token, request)
+    const resp = normalizeSyncResponse(data)
+    const result = repo.applySyncResponse(resp, snapshot, Date.now())
+    if (result.remoteChanged) remoteVersion.value++
+  } catch (e) {
+    const msg = translateCloudError(e)
+    repo.recordSyncError(msg)
+    if (msg === '登录已过期，请重新登录') {
+      repo.clearSession()
+    }
+  } finally {
+    syncRunning = false
+    refreshCloudState()
+  }
+  return syncView.value
+}
+
+function scheduleSyncAfterLocalChange(): void {
+  if (!isEligibleForSync()) return
+  if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+  debounceTimer = setTimeout(() => {
+    debounceTimer = undefined
+    void syncNow()
+  }, DEBOUNCE_MS)
+}
+
+export function initCloud(): void {
+  if (!listenerBound) {
+    listenerBound = true
+    repo.onChange(() => scheduleSyncAfterLocalChange())
+  }
+  refreshCloudState()
+}
+
+export function startAutoSync(): void {
+  initCloud()
+  if (periodicTimer !== undefined) clearInterval(periodicTimer)
+  periodicTimer = setInterval(() => {
+    void syncNow()
+  }, PERIODIC_INTERVAL_MS)
+  if (isEligibleForSync()) void syncNow()
+}
+
+export function stopAutoSync(): void {
+  if (periodicTimer !== undefined) {
+    clearInterval(periodicTimer)
+    periodicTimer = undefined
+  }
+  if (debounceTimer !== undefined) {
+    clearTimeout(debounceTimer)
+    debounceTimer = undefined
+  }
+}

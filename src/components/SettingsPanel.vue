@@ -1,11 +1,26 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { pad2 } from '../lib/date'
 import { repo } from '../services/repo'
 import { doneIcon, fontSize, setDoneIcon, setFontSize, type DoneIcon, type FontSize } from '../lib/prefs'
 import { DONE_ICON_SRC } from '../lib/doneIcons'
 import { isAppRuntime } from '../services/notifier'
 import { listAppBackupNames, readAppBackupByName, saveAppBackup } from '../services/appBackup'
+import {
+  accountState,
+  syncView,
+  initCloud,
+  translateCloudError,
+  loginWithPhone,
+  registerWithPhone,
+  logoutCloud,
+  setSyncEnabledCloud,
+  syncNow,
+  getServerUrl,
+  setServerUrl,
+  isValidPhone,
+  isValidPassword,
+} from '../services/cloud'
 
 const emit = defineEmits<{
   (e: 'close'): void
@@ -32,6 +47,146 @@ const error = ref('')
 const isApp = isAppRuntime()
 const appBackups = ref<string[]>([])
 const appBackupsLoaded = ref(false)
+
+const authOpen = ref(false)
+const authMode = ref<'login' | 'register'>('login')
+const authPhone = ref('')
+const authPassword = ref('')
+const authPwdVisible = ref(false)
+const authError = ref('')
+const authBusy = ref(false)
+const showServerUrl = ref(false)
+const serverUrlInput = ref(getServerUrl())
+
+initCloud()
+
+function maskPhone(phone: string | null): string {
+  if (!phone) return ''
+  return `${phone.slice(0, 3)}****${phone.slice(7)}`
+}
+
+function formatSyncTime(ms: number): string {
+  const d = new Date(ms)
+  const p = (n: number) => String(n).padStart(2, '0')
+  const now = new Date()
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  return sameDay
+    ? `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+    : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+const syncStatusText = computed(() => {
+  const acc = accountState.value
+  const s = syncView.value
+  if (!acc.sync_enabled) return '同步已关闭'
+  if (s.syncing) return '正在同步…'
+  if (s.lastError) return `同步失败：${s.lastError}`
+  if (s.lastSyncAt) return `已同步 · 上次 ${formatSyncTime(s.lastSyncAt)}`
+  return '尚未同步'
+})
+
+function openAuth(mode: 'login' | 'register') {
+  authMode.value = mode
+  authError.value = ''
+  authOpen.value = true
+}
+
+function switchAuth(mode: 'login' | 'register') {
+  authMode.value = mode
+  authError.value = ''
+}
+
+async function submitAuth() {
+  const phone = authPhone.value.trim()
+  if (!isValidPhone(phone)) {
+    authError.value = '请输入 11 位手机号'
+    return
+  }
+  if (!isValidPassword(authPassword.value)) {
+    authError.value = '密码需为 6~32 位且不能包含空格'
+    return
+  }
+  authBusy.value = true
+  authError.value = ''
+  try {
+    if (authMode.value === 'register') {
+      await registerWithPhone(phone, authPassword.value)
+    } else {
+      await loginWithPhone(phone, authPassword.value)
+    }
+    authOpen.value = false
+    authPassword.value = ''
+  } catch (e) {
+    authError.value = translateCloudError(e)
+  } finally {
+    authBusy.value = false
+  }
+}
+
+function onLogout() {
+  uni.showModal({
+    title: '退出登录',
+    content: '退出后本地数据保留，再次登录可继续同步。确定退出吗？',
+    confirmText: '退出',
+    success: (res) => {
+      if (res.confirm) void doLogout()
+    },
+  })
+}
+
+async function doLogout() {
+  error.value = ''
+  try {
+    await logoutCloud()
+    serverUrlInput.value = getServerUrl()
+  } catch (e) {
+    error.value = translateCloudError(e)
+  }
+}
+
+function onToggleSync() {
+  error.value = ''
+  const acc = accountState.value
+  if (acc.sync_enabled) {
+    try {
+      setSyncEnabledCloud(false)
+    } catch (e) {
+      error.value = translateCloudError(e)
+    }
+    return
+  }
+  if (acc.logged_in) {
+    try {
+      setSyncEnabledCloud(true)
+    } catch (e) {
+      error.value = translateCloudError(e)
+    }
+    return
+  }
+  openAuth('login')
+}
+
+async function onSyncNow() {
+  error.value = ''
+  try {
+    await syncNow()
+  } catch (e) {
+    error.value = translateCloudError(e)
+  }
+}
+
+async function saveServerUrl() {
+  error.value = ''
+  try {
+    await setServerUrl(serverUrlInput.value)
+    serverUrlInput.value = getServerUrl()
+  } catch (e) {
+    error.value = translateCloudError(e)
+  }
+}
 
 interface ChosenFile {
   file?: File
@@ -240,6 +395,46 @@ async function pickAppBackup(name: string) {
         </view>
       </view>
 
+      <view class="srow sync-row">
+        <view class="sync-label">
+          <text class="srow-label">数据同步</text>
+          <text class="account-hint">
+            {{ accountState.logged_in ? '已登录：' + maskPhone(accountState.phone) : '未登录' }}
+          </text>
+        </view>
+        <view class="sync-right">
+          <text v-if="accountState.logged_in" class="link-btn" @click="onLogout">退出</text>
+          <view class="switch" :class="{ on: accountState.sync_enabled }" @click="onToggleSync" />
+        </view>
+      </view>
+      <view v-if="accountState.logged_in" class="sync-status">
+        <view class="sync-status-line">
+          <text class="sync-state-text">{{ syncStatusText }}</text>
+          <view
+            class="pill ghost sync-now-btn"
+            :class="{ disabled: syncView.syncing }"
+            @click="onSyncNow"
+          >
+            {{ syncView.syncing ? '同步中…' : '立即同步' }}
+          </view>
+        </view>
+        <text v-if="syncView.conflicts > 0" class="sync-conflicts">
+          冲突 {{ syncView.conflicts }} 条（已采用服务端版本，本地版本已留存）
+        </text>
+      </view>
+      <view class="server-row">
+        <text class="server-toggle" @click="showServerUrl = !showServerUrl">
+          服务地址 {{ showServerUrl ? '▾' : '▸' }}
+        </text>
+        <input
+          v-if="showServerUrl"
+          class="input server-input"
+          v-model="serverUrlInput"
+          placeholder="https://demo.tanovo.com/etproxy/yudao"
+          @blur="saveServerUrl"
+        />
+      </view>
+
       <view class="section">
         <view class="section-title-row">
           <text class="section-title">导出备份</text>
@@ -320,6 +515,63 @@ async function pickAppBackup(name: string) {
 
       <text v-if="message" class="message">{{ message }}</text>
       <text v-if="error" class="error">{{ error }}</text>
+    </view>
+
+    <view v-if="authOpen" class="modal-mask auth-mask" @click.self.stop="authOpen = false">
+      <view class="modal-card auth-card">
+        <view class="head-row">
+          <text class="h3">{{ authMode === 'register' ? '注册账号' : '登录账号' }}</text>
+        </view>
+        <view class="field">
+          <text class="label">手机号</text>
+          <input
+            class="input"
+            type="number"
+            maxlength="11"
+            v-model="authPhone"
+            placeholder="请输入 11 位手机号"
+          />
+        </view>
+        <view class="field">
+          <text class="label">密码</text>
+          <view class="pwd-wrap">
+            <input
+              class="input pwd-input"
+              :password="!authPwdVisible"
+              maxlength="32"
+              v-model="authPassword"
+              placeholder="6~32 位密码"
+            />
+            <text class="pwd-eye" @click="authPwdVisible = !authPwdVisible">
+              {{ authPwdVisible ? '隐藏' : '显示' }}
+            </text>
+          </view>
+        </view>
+        <text v-if="authError" class="error">{{ authError }}</text>
+        <view class="btnrow">
+          <view class="pill ghost" @click="authOpen = false">取消</view>
+          <view class="spacer" />
+          <view class="pill" :class="{ disabled: authBusy }" @click="submitAuth">
+            {{
+              authBusy
+                ? '请稍候…'
+                : authMode === 'register'
+                  ? '注册并登录'
+                  : '登录并开启同步'
+            }}
+          </view>
+        </view>
+        <view class="auth-switch">
+          <template v-if="authMode === 'register'">
+            <text>已有账号？</text>
+            <text class="link-btn" @click="switchAuth('login')">去登录</text>
+          </template>
+          <template v-else>
+            <text>还没有账号？</text>
+            <text class="link-btn" @click="switchAuth('register')">立即注册</text>
+          </template>
+        </view>
+      </view>
     </view>
   </view>
 </template>
@@ -419,6 +671,157 @@ async function pickAppBackup(name: string) {
   color: #7d7a70;
   line-height: 1.6;
   margin-bottom: 12rpx;
+}
+.sync-row {
+  border-bottom: none;
+  padding-bottom: 8rpx;
+}
+.sync-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4rpx;
+}
+.account-hint {
+  font-size: var(--fs-tiny);
+  color: var(--muted);
+}
+.sync-right {
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
+}
+.link-btn {
+  color: var(--mint-ink);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+.switch {
+  flex: none;
+  width: 76rpx;
+  height: 42rpx;
+  border-radius: 999rpx;
+  background: #e6dfd0;
+  position: relative;
+  transition: background 0.15s;
+}
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 4rpx;
+  left: 4rpx;
+  width: 34rpx;
+  height: 34rpx;
+  border-radius: 50%;
+  background: #fff;
+  transition: left 0.15s;
+}
+.switch.on {
+  background: var(--mint-deep);
+}
+.switch.on::after {
+  left: 38rpx;
+}
+.sync-status {
+  background: #fbf7ee;
+  border: 2rpx solid var(--line);
+  border-radius: 16rpx;
+  padding: 16rpx 20rpx;
+  margin-bottom: 12rpx;
+}
+.sync-status-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+.sync-state-text {
+  font-size: var(--fs-small);
+  color: #7d7a70;
+  flex: 1;
+  min-width: 0;
+}
+.sync-now-btn {
+  padding: 8rpx 22rpx;
+  font-size: var(--fs-small);
+}
+.sync-conflicts {
+  display: block;
+  margin-top: 10rpx;
+  font-size: var(--fs-tiny);
+  color: var(--work-ink);
+}
+.server-row {
+  margin-bottom: 14rpx;
+}
+.server-toggle {
+  font-size: var(--fs-tiny);
+  color: var(--muted);
+}
+.server-input {
+  margin-top: 10rpx;
+  font-size: var(--fs-tiny);
+}
+.auth-mask {
+  z-index: 130;
+  background: rgba(74, 74, 66, 0.45);
+}
+.auth-card {
+  width: 100%;
+  max-width: 640rpx;
+}
+.field {
+  margin-bottom: 22rpx;
+}
+.label {
+  display: block;
+  font-size: var(--fs-small);
+  color: #7d7a70;
+  margin-bottom: 10rpx;
+}
+.input {
+  width: 100%;
+  border: 2rpx solid var(--line);
+  border-radius: 16rpx;
+  background: #fffdf9;
+  padding: 16rpx 20rpx;
+  font-size: var(--fs-body);
+  color: var(--ink);
+  height: auto;
+}
+.pwd-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.pwd-input {
+  flex: 1;
+  padding-right: 110rpx;
+}
+.pwd-eye {
+  position: absolute;
+  right: 24rpx;
+  font-size: var(--fs-small);
+  color: var(--mint-ink);
+}
+.btnrow {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  margin-top: 8rpx;
+}
+.spacer {
+  flex: 1;
+}
+.auth-switch {
+  margin-top: 22rpx;
+  display: flex;
+  justify-content: center;
+  gap: 8rpx;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+.disabled {
+  opacity: 0.55;
 }
 .desc {
   display: block;

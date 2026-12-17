@@ -14,6 +14,8 @@ export interface Entry {
   deleted_at: number | null
   created_at: number
   updated_at: number
+  base_rev?: number | null
+  dirty?: number
 }
 
 export interface EntryInput {

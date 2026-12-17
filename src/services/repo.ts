@@ -29,11 +29,133 @@ export interface DbSettings {
   xp?: number
   selected_title?: string | null
   last_record_bonus_date?: string | null
+  server_url?: string
+  tenant_id?: string
+  auth_token?: string
+  auth_phone?: string
+  logged_in_phone?: string
+  saved_password?: string
+  sync_enabled?: boolean
+  sync_cursor?: number
+  profile_base_rev?: number
+  profile_dirty?: boolean
+  last_sync_at?: number
+  last_sync_error?: string
+  last_sync_phone?: string
+}
+
+export interface ConflictRecord {
+  id: string
+  kind: 'entry' | 'profile'
+  local_json: string
+  server_json: string
+  created_at: number
 }
 
 export interface DbData {
   entries: Entry[]
   settings: DbSettings
+  conflicts: ConflictRecord[]
+}
+
+export interface SyncEntryPayload {
+  id: string
+  kind: Entry['kind']
+  date: string
+  time: string | null
+  title: string
+  content: string
+  reminder_at: number | null
+  reminder_fired: number
+  done_at: number | null
+  xp_awarded_at: number | null
+  deleted_at: number | null
+  created_at: number
+  updated_at: number
+  base_rev: number | null
+}
+
+export interface SyncProfilePayload {
+  xp: number
+  selected_title: string | null
+  last_record_bonus_date: string | null
+  base_rev: number
+}
+
+export interface SyncRequest {
+  cursor: number
+  entries: SyncEntryPayload[]
+  profile: SyncProfilePayload | null
+}
+
+export interface RemoteEntry {
+  id: string
+  kind: Entry['kind']
+  date: string
+  time?: string | null
+  title?: string
+  content?: string
+  reminder_at?: number | null
+  reminder_fired?: number
+  done_at?: number | null
+  xp_awarded_at?: number | null
+  deleted_at?: number | null
+  created_at?: number
+  updated_at?: number
+  server_rev: number
+}
+
+export interface RemoteProfile {
+  xp?: number
+  selected_title?: string | null
+  last_record_bonus_date?: string | null
+  server_rev: number
+}
+
+export interface AcceptedRev {
+  id: string
+  server_rev: number
+}
+
+export interface EntryConflict {
+  local_id: string
+  server_entry: RemoteEntry
+}
+
+export interface SyncResponse {
+  cursor: number
+  entries: RemoteEntry[]
+  profile: RemoteProfile | null
+  accepted: AcceptedRev[]
+  conflicts: EntryConflict[]
+  profile_conflict: RemoteProfile | null
+}
+
+export interface ProfileValues {
+  xp: number
+  selected_title: string | null
+  last_record_bonus_date: string | null
+}
+
+export interface PushedSnapshot {
+  entries: Array<{ id: string; updated_at: number }>
+  profile: SyncProfilePayload | null
+  profileValues: ProfileValues
+}
+
+export interface AccountViewState {
+  logged_in: boolean
+  phone: string | null
+  sync_enabled: boolean
+}
+
+export interface RepoSyncState {
+  enabled: boolean
+  last_sync_at: number | null
+  last_error: string
+  conflicts: number
+  server_url: string
+  tenant_id: string
 }
 
 export interface ProfileOutcome {
@@ -121,6 +243,24 @@ function defaultNewId(): string {
   })
 }
 
+function canonicalEntry(e: Entry): Entry {
+  return {
+    id: e.id,
+    kind: e.kind,
+    date: e.date,
+    time: e.time,
+    title: e.title,
+    content: e.content,
+    reminder_at: e.reminder_at,
+    reminder_fired: e.reminder_fired,
+    done_at: e.done_at,
+    xp_awarded_at: e.xp_awarded_at,
+    deleted_at: e.deleted_at,
+    created_at: e.created_at,
+    updated_at: e.updated_at,
+  }
+}
+
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
@@ -203,10 +343,11 @@ export function validateBackup(raw: unknown): BackupFile {
 }
 
 export class TodayWellRepo {
-  private data: DbData = { entries: [], settings: {} }
+  private data: DbData = { entries: [], settings: {}, conflicts: [] }
   private store: KvStore
   private clock: () => number
   private genId: () => string
+  private listeners: Array<() => void> = []
 
   constructor(store: KvStore = defaultStore, options: RepoOptions = {}) {
     this.store = store
@@ -215,16 +356,37 @@ export class TodayWellRepo {
     this.load()
   }
 
+  onChange(listener: () => void): void {
+    this.listeners.push(listener)
+  }
+
+  private notifyLocalChange(): void {
+    for (const fn of this.listeners) {
+      try {
+        fn()
+      } catch {
+        /* 监听器异常不影响本地操作 */
+      }
+    }
+  }
+
   private load(): void {
     const raw = this.store.get(DB_KEY)
     if (!raw) return
     try {
       const parsed = JSON.parse(raw) as Partial<DbData>
-      const entries = Array.isArray(parsed.entries) ? parsed.entries : []
+      const entries = Array.isArray(parsed.entries) ? (parsed.entries as Entry[]) : []
       const settings = isObject(parsed.settings) ? (parsed.settings as DbSettings) : {}
-      this.data = { entries: entries as Entry[], settings }
+      const conflicts = Array.isArray(parsed.conflicts)
+        ? (parsed.conflicts as ConflictRecord[])
+        : []
+      for (const e of entries) {
+        if (typeof e.dirty !== 'number') e.dirty = 1
+        if (e.base_rev === undefined) e.base_rev = null
+      }
+      this.data = { entries, settings, conflicts }
     } catch {
-      this.data = { entries: [], settings: {} }
+      this.data = { entries: [], settings: {}, conflicts: [] }
     }
   }
 
@@ -328,10 +490,13 @@ export class TodayWellRepo {
       deleted_at: null,
       created_at: nowMs,
       updated_at: nowMs,
+      base_rev: null,
+      dirty: 1,
     }
     this.data.entries.push(entry)
     const outcome = this.onRecordCreated(nowMs, todayStr(new Date(nowMs)))
     this.persist()
+    this.notifyLocalChange()
     return { entry, ...outcome }
   }
 
@@ -359,7 +524,9 @@ export class TodayWellRepo {
     current.reminder_fired = reminderFired
     current.done_at = doneAt
     current.updated_at = nowMs
+    current.dirty = 1
     this.persist()
+    this.notifyLocalChange()
     return { ...current }
   }
 
@@ -368,7 +535,9 @@ export class TodayWellRepo {
     if (!current) throw new Error('ENTRY_NOT_FOUND')
     current.deleted_at = nowMs
     current.updated_at = nowMs
+    current.dirty = 1
     this.persist()
+    this.notifyLocalChange()
   }
 
   setDone(id: string, done: boolean, nowMs: number = this.clock()): SetDoneResult {
@@ -377,6 +546,7 @@ export class TodayWellRepo {
     if (current.kind !== 'todo') throw new Error('NOT_A_TODO')
     current.done_at = done ? nowMs : null
     current.updated_at = nowMs
+    current.dirty = 1
     let leveledUp = false
     let xpAwarded = false
     let quotaExceeded = false
@@ -387,12 +557,14 @@ export class TodayWellRepo {
       } else if (current.xp_awarded_at === null) {
         current.xp_awarded_at = nowMs
         this.data.settings.xp = xpBefore + XP_TODO_DONE
+        this.data.settings.profile_dirty = true
         xpAwarded = true
         leveledUp = levelForXp(this.data.settings.xp) > levelForXp(xpBefore)
       }
     }
     const state = this.getProfileAt(nowMs)
     this.persist()
+    this.notifyLocalChange()
     return {
       entry: { ...current },
       xpAwarded,
@@ -405,7 +577,9 @@ export class TodayWellRepo {
     const xp = this.data.settings.xp ?? 0
     if (isTitleLocked(titleId, xp)) throw new Error('TITLE_LOCKED')
     this.data.settings.selected_title = titleId
+    this.data.settings.profile_dirty = true
     this.persist()
+    this.notifyLocalChange()
     return this.getProfileAt(nowMs)
   }
 
@@ -417,6 +591,7 @@ export class TodayWellRepo {
     const xpBefore = settings.xp ?? 0
     settings.xp = xpBefore + XP_DAILY_RECORD
     settings.last_record_bonus_date = today
+    settings.profile_dirty = true
     const state = this.getProfileAt(nowMs)
     const leveledUp = state.level > levelForXp(xpBefore)
     return this.levelOutcome(state, leveledUp)
@@ -454,7 +629,7 @@ export class TodayWellRepo {
     return {
       schemaVersion: 1,
       exportedAt: nowMs,
-      entries: this.listAllActive().map((e) => ({ ...e })),
+      entries: this.listAllActive().map(canonicalEntry),
       profile: {
         xp: settings.xp ?? 0,
         selected_title: settings.selected_title ?? null,
@@ -469,13 +644,15 @@ export class TodayWellRepo {
     for (const incoming of file.entries) {
       const local = this.findAny(incoming.id)
       if (!local) {
-        this.data.entries.push({ ...incoming })
+        this.data.entries.push({ ...incoming, base_rev: null, dirty: 1 })
         result.created++
       } else if (
         (local.deleted_at !== null && incoming.deleted_at === null) ||
         incoming.updated_at > local.updated_at
       ) {
         Object.assign(local, incoming)
+        local.base_rev = null
+        local.dirty = 1
         result.updated++
       } else {
         result.skipped++
@@ -491,9 +668,301 @@ export class TodayWellRepo {
       if (typeof file.profile.last_record_bonus_date === 'string') {
         settings.last_record_bonus_date = file.profile.last_record_bonus_date
       }
+      settings.profile_dirty = true
     }
     this.persist()
+    this.notifyLocalChange()
     return result
+  }
+
+  // ---- account & sync ----
+
+  getAccountState(): AccountViewState {
+    const s = this.data.settings
+    const phone = (s.logged_in_phone ?? '').trim()
+    const token = (s.auth_token ?? '').trim()
+    const loggedIn = phone.length > 0 && token.length > 0
+    return {
+      logged_in: loggedIn,
+      phone: loggedIn ? phone : null,
+      sync_enabled: loggedIn ? s.sync_enabled === true : false,
+    }
+  }
+
+  getAuthToken(): string | null {
+    const t = (this.data.settings.auth_token ?? '').trim()
+    return t.length > 0 ? t : null
+  }
+
+  savedPassword(): string {
+    return this.data.settings.saved_password ?? ''
+  }
+
+  setSavedPassword(password: string): void {
+    this.data.settings.saved_password = password
+    this.persist()
+  }
+
+  private resetSyncProgress(): void {
+    for (const e of this.data.entries) {
+      e.base_rev = null
+      e.dirty = 1
+    }
+    this.data.conflicts = []
+    const s = this.data.settings
+    s.sync_cursor = 0
+    s.profile_base_rev = 0
+    s.profile_dirty = true
+    s.last_sync_at = 0
+    s.last_sync_error = ''
+  }
+
+  storeSession(phone: string, token: string, password: string): AccountViewState {
+    const s = this.data.settings
+    if ((s.last_sync_phone ?? '') !== phone) {
+      this.resetSyncProgress()
+      s.last_sync_phone = phone
+    }
+    s.auth_token = token
+    s.auth_phone = phone
+    s.logged_in_phone = phone
+    s.saved_password = password
+    this.persist()
+    return this.getAccountState()
+  }
+
+  clearSession(): AccountViewState {
+    const s = this.data.settings
+    s.auth_token = ''
+    s.auth_phone = ''
+    s.logged_in_phone = ''
+    s.saved_password = ''
+    s.sync_enabled = false
+    this.persist()
+    return this.getAccountState()
+  }
+
+  setSyncEnabled(enabled: boolean): AccountViewState {
+    const state = this.getAccountState()
+    if (enabled && !state.logged_in) throw new Error('NOT_LOGGED_IN')
+    this.data.settings.sync_enabled = enabled
+    this.persist()
+    return this.getAccountState()
+  }
+
+  getServerUrl(): string {
+    return (this.data.settings.server_url ?? '').trim()
+  }
+
+  setServerUrl(url: string): void {
+    this.data.settings.server_url = url.trim()
+    this.persist()
+  }
+
+  getTenantId(): string {
+    return (this.data.settings.tenant_id ?? '').trim()
+  }
+
+  setTenantId(id: string): void {
+    this.data.settings.tenant_id = id.trim()
+    this.persist()
+  }
+
+  getRepoSyncState(): RepoSyncState {
+    const s = this.data.settings
+    const lastSyncAt = s.last_sync_at ?? 0
+    return {
+      enabled: this.getAccountState().sync_enabled,
+      last_sync_at: lastSyncAt > 0 ? lastSyncAt : null,
+      last_error: s.last_sync_error ?? '',
+      conflicts: this.data.conflicts.length,
+      server_url: this.getServerUrl(),
+      tenant_id: this.getTenantId(),
+    }
+  }
+
+  recordSyncError(message: string): void {
+    this.data.settings.last_sync_error = message
+    this.persist()
+  }
+
+  conflictCount(): number {
+    return this.data.conflicts.length
+  }
+
+  private localProfileValues(): ProfileValues {
+    const s = this.data.settings
+    return {
+      xp: s.xp ?? 0,
+      selected_title: s.selected_title ?? null,
+      last_record_bonus_date: s.last_record_bonus_date ?? null,
+    }
+  }
+
+  prepareSyncRequest(): { request: SyncRequest; snapshot: PushedSnapshot } {
+    const s = this.data.settings
+    const entries: SyncEntryPayload[] = this.data.entries
+      .filter((e) => e.dirty === 1)
+      .sort((a, b) => a.updated_at - b.updated_at || cmpStr(a.id, b.id))
+      .map((e) => ({
+        id: e.id,
+        kind: e.kind,
+        date: e.date,
+        time: e.time,
+        title: e.title,
+        content: e.content,
+        reminder_at: e.reminder_at,
+        reminder_fired: e.reminder_fired,
+        done_at: e.done_at,
+        xp_awarded_at: e.xp_awarded_at,
+        deleted_at: e.deleted_at,
+        created_at: e.created_at,
+        updated_at: e.updated_at,
+        base_rev: e.base_rev ?? null,
+      }))
+    const values = this.localProfileValues()
+    const profileBaseRev = s.profile_base_rev ?? 0
+    const profileDirty = s.profile_dirty === true
+    const pristine =
+      values.xp === 0 && values.selected_title === null && values.last_record_bonus_date === null
+    const profile: SyncProfilePayload | null =
+      profileDirty && !(pristine && profileBaseRev === 0)
+        ? { ...values, base_rev: profileBaseRev }
+        : null
+    const snapshot: PushedSnapshot = {
+      entries: entries.map((e) => ({ id: e.id, updated_at: e.updated_at })),
+      profile,
+      profileValues: values,
+    }
+    return {
+      request: { cursor: s.sync_cursor ?? 0, entries, profile },
+      snapshot,
+    }
+  }
+
+  private saveConflict(kind: 'entry' | 'profile', localJson: string, serverJson: string, nowMs: number): void {
+    this.data.conflicts.push({
+      id: this.genId(),
+      kind,
+      local_json: localJson,
+      server_json: serverJson,
+      created_at: nowMs,
+    })
+  }
+
+  private adoptRemoteEntry(r: RemoteEntry, opts: { adoptIfExists: boolean } = { adoptIfExists: true }): void {
+    const fields = {
+      kind: r.kind,
+      date: r.date,
+      time: r.time ?? null,
+      title: r.title ?? '',
+      content: r.content ?? '',
+      reminder_at: r.reminder_at ?? null,
+      reminder_fired: r.reminder_fired ?? 0,
+      done_at: r.done_at ?? null,
+      xp_awarded_at: r.xp_awarded_at ?? null,
+      deleted_at: r.deleted_at ?? null,
+      created_at: r.created_at ?? 0,
+      updated_at: r.updated_at ?? 0,
+      base_rev: r.server_rev,
+      dirty: 0,
+    }
+    const local = this.findAny(r.id)
+    if (local) {
+      if (opts.adoptIfExists) Object.assign(local, fields)
+    } else {
+      this.data.entries.push({ id: r.id, ...fields })
+    }
+  }
+
+  private adoptRemoteProfile(p: RemoteProfile): void {
+    const s = this.data.settings
+    s.xp = p.xp ?? 0
+    s.selected_title =
+      typeof p.selected_title === 'string' && p.selected_title.length > 0
+        ? p.selected_title
+        : null
+    s.last_record_bonus_date =
+      typeof p.last_record_bonus_date === 'string' && p.last_record_bonus_date.length > 0
+        ? p.last_record_bonus_date
+        : null
+    s.profile_base_rev = p.server_rev
+    s.profile_dirty = false
+  }
+
+  private static profilesEqual(a: ProfileValues, b: ProfileValues): boolean {
+    return (
+      a.xp === b.xp &&
+      (a.selected_title ?? null) === (b.selected_title ?? null) &&
+      (a.last_record_bonus_date ?? null) === (b.last_record_bonus_date ?? null)
+    )
+  }
+
+  applySyncResponse(
+    resp: SyncResponse,
+    snapshot: PushedSnapshot,
+    nowMs: number = this.clock(),
+  ): { remoteChanged: boolean } {
+    const settings = this.data.settings
+    const accepted = resp.accepted ?? []
+    const conflicts = resp.conflicts ?? []
+    const remoteEntries = resp.entries ?? []
+
+    for (const a of accepted) {
+      const pushed = snapshot.entries.find((x) => x.id === a.id)
+      const entry = this.findAny(a.id)
+      if (!entry || !pushed) continue
+      entry.base_rev = a.server_rev
+      if (entry.updated_at === pushed.updated_at) entry.dirty = 0
+    }
+
+    const handled = new Set<string>(accepted.map((a) => a.id))
+
+    for (const c of conflicts) {
+      const localEntry = this.findAny(c.local_id)
+      this.saveConflict('entry', JSON.stringify(localEntry ?? null), JSON.stringify(c.server_entry), nowMs)
+      this.adoptRemoteEntry(c.server_entry)
+      handled.add(c.local_id)
+    }
+
+    for (const r of remoteEntries) {
+      if (handled.has(r.id)) continue
+      const local = this.findAny(r.id)
+      if (local && local.dirty === 1) {
+        if (local.base_rev === r.server_rev) continue
+        this.saveConflict('entry', JSON.stringify(canonicalEntry(local)), JSON.stringify(r), nowMs)
+      }
+      this.adoptRemoteEntry(r)
+      handled.add(r.id)
+    }
+
+    const localAfter = this.localProfileValues()
+    if (resp.profile_conflict) {
+      this.saveConflict('profile', JSON.stringify(localAfter), JSON.stringify(resp.profile_conflict), nowMs)
+      this.adoptRemoteProfile(resp.profile_conflict)
+    } else if (resp.profile) {
+      if (TodayWellRepo.profilesEqual(localAfter, snapshot.profileValues)) {
+        this.adoptRemoteProfile(resp.profile)
+      } else if (snapshot.profile) {
+        settings.profile_base_rev = resp.profile.server_rev
+      } else {
+        this.saveConflict('profile', JSON.stringify(localAfter), JSON.stringify(resp.profile), nowMs)
+        this.adoptRemoteProfile(resp.profile)
+      }
+    }
+
+    settings.sync_cursor = resp.cursor ?? 0
+    settings.last_sync_at = nowMs
+    settings.last_sync_error = ''
+
+    const remoteChanged =
+      remoteEntries.length > 0 ||
+      resp.profile != null ||
+      conflicts.length > 0 ||
+      resp.profile_conflict != null
+
+    this.persist()
+    return { remoteChanged }
   }
 }
 

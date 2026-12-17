@@ -9,6 +9,7 @@ import { dailyQuote, randomEncourage, restDayEncourage } from '../../lib/quotes'
 import { fontSize } from '../../lib/prefs'
 import { repo } from '../../services/repo'
 import { fireReminderNotificationNow, isAppRuntime } from '../../services/notifier'
+import { remoteVersion, startAutoSync, stopAutoSync } from '../../services/cloud'
 import MonthCalendar from '../../components/MonthCalendar.vue'
 import DayPanel from '../../components/DayPanel.vue'
 import LevelBadge from '../../components/LevelBadge.vue'
@@ -83,6 +84,10 @@ const YEARS = Array.from({ length: 201 }, (_, i) => BASE_YEAR - 100 + i)
 watch([showYearPicker, showMonthPicker], ([yearOpen, monthOpen]) => {
   if (typeof document === 'undefined' || !document.body) return
   document.body.style.overflow = yearOpen || monthOpen ? 'hidden' : ''
+})
+
+watch(remoteVersion, () => {
+  refresh()
 })
 
 onUnmounted(() => {
@@ -229,14 +234,17 @@ onShow(() => {
   refresh()
   scanDue()
   startTimer()
+  startAutoSync()
 })
 
 onHide(() => {
   stopTimer()
+  stopAutoSync()
 })
 
 onUnmounted(() => {
   stopTimer()
+  stopAutoSync()
   if (toastTimer !== undefined) clearTimeout(toastTimer)
   if (levelUpTimer !== undefined) clearTimeout(levelUpTimer)
 })
