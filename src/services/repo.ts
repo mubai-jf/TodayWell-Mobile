@@ -25,6 +25,10 @@ import { defaultStore, type KvStore } from './storage'
 export const CATCH_UP_WINDOW_MS = 24 * 60 * 60 * 1000
 const DB_KEY = 'tw-mobile-db-v1'
 
+export function getDbKey(): string {
+  return DB_KEY
+}
+
 export interface DbSettings {
   xp?: number
   selected_title?: string | null
@@ -392,6 +396,20 @@ export class TodayWellRepo {
 
   private persist(): void {
     this.store.set(DB_KEY, JSON.stringify(this.data))
+  }
+
+  /** 从存储重新加载（用于启动时从缓存恢复后刷新内存数据） */
+  reloadFromStorage(): void {
+    this.load()
+    this.notifyLocalChange()
+  }
+
+  hasAnyData(): boolean {
+    return (
+      this.data.entries.length > 0 ||
+      Object.keys(this.data.settings).length > 0 ||
+      this.data.conflicts.length > 0
+    )
   }
 
   private findActive(id: string): Entry | undefined {

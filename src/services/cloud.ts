@@ -1,9 +1,12 @@
 import { ref } from 'vue'
 import {
   repo,
+  getDbKey,
   type AccountViewState,
   type SyncResponse,
 } from './repo'
+import { defaultStore } from './storage'
+import { readKvFromCache } from '../lib/cacheBackup'
 
 export const DEFAULT_SERVER_URL = 'https://demo.tanovo.com/etproxy/yudao'
 export const DEFAULT_TENANT_ID = '1'
@@ -48,6 +51,7 @@ let syncRunning = false
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
 let periodicTimer: ReturnType<typeof setInterval> | undefined
 let listenerBound = false
+let bootPromise: Promise<void> | null = null
 
 export function getServerUrl(): string {
   const configured = repo.getServerUrl()
@@ -372,12 +376,24 @@ function scheduleSyncAfterLocalChange(): void {
   }, DEBOUNCE_MS)
 }
 
-export function initCloud(): void {
-  if (!listenerBound) {
-    listenerBound = true
-    repo.onChange(() => scheduleSyncAfterLocalChange())
+async function restoreFromCacheIfNeeded(): Promise<boolean> {
+  if (repo.hasAnyData()) return false
+  const cached = await readKvFromCache(getDbKey())
+  if (!cached) return false
+  try {
+    JSON.parse(cached)
+  } catch {
+    return false
   }
-  const acc = repo.getAccountState()
+  defaultStore.set(getDbKey(), cached)
+  repo.reloadFromStorage()
+  return true
+}
+
+async function bootCloud(): Promise<void> {
+  const restored = await restoreFromCacheIfNeeded()
+  if (restored) remoteVersion.value++
+  let acc = repo.getAccountState()
   if (!acc.logged_in) {
     const saved = readAuthCookie()
     if (saved) {
@@ -385,22 +401,20 @@ export function initCloud(): void {
         repo.storeSession(saved.phone, saved.token, saved.password)
         repo.setSyncEnabled(true)
         syncAuthToUrl(saved.phone, saved.token)
-        refreshCloudState()
-        void syncNow()
-        return
+        acc = repo.getAccountState()
       } catch {
         /* Cookie 恢复失败时继续尝试 URL 参数 */
       }
     }
+  }
+  if (!acc.logged_in) {
     const fromUrl = readAuthFromUrl()
     if (fromUrl) {
       try {
         repo.storeSession(fromUrl.phone, fromUrl.token, '')
         repo.setSyncEnabled(true)
         writeAuthCookie(fromUrl.phone, fromUrl.token, '')
-        refreshCloudState()
-        void syncNow()
-        return
+        acc = repo.getAccountState()
       } catch {
         /* URL 恢复失败时保持未登录 */
       }
@@ -413,6 +427,15 @@ export function initCloud(): void {
     }
   }
   refreshCloudState()
+  if (isEligibleForSync()) void syncNow()
+}
+
+export function initCloud(): void {
+  if (!listenerBound) {
+    listenerBound = true
+    repo.onChange(() => scheduleSyncAfterLocalChange())
+  }
+  if (!bootPromise) bootPromise = bootCloud()
 }
 
 export function startAutoSync(): void {

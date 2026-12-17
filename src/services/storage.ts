@@ -1,3 +1,5 @@
+import { backupKvToCache } from '../lib/cacheBackup'
+
 export interface KvStore {
   get(key: string): string | null
   set(key: string, value: string): void
@@ -32,6 +34,7 @@ function uniStore(): KvStore {
       } catch {
         /* 存储失败不影响本次运行 */
       }
+      backupKvToCache(key, value)
     },
   }
 }
@@ -51,6 +54,7 @@ function webStore(): KvStore {
       } catch {
         /* 忽略 */
       }
+      backupKvToCache(key, value)
     },
   }
 }
