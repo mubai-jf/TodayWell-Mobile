@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onHide, onShow } from '@dcloudio/uni-app'
-import { onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import type { Entry, ProfileState, Title } from '../../types'
 import { countKindsByDate, type KindCounts } from '../../lib/calendar'
 import { nowTimeStr, parseDateParts, shiftMonth, todayStr } from '../../lib/date'
@@ -10,7 +10,14 @@ import { fontSize } from '../../lib/prefs'
 import { lockPageScroll, unlockPageScroll } from '../../lib/scrollLock'
 import { repo } from '../../services/repo'
 import { fireReminderNotificationNow, isAppRuntime } from '../../services/notifier'
-import { remoteVersion, startAutoSync, stopAutoSync } from '../../services/cloud'
+import {
+  accountState,
+  remoteVersion,
+  startAutoSync,
+  stopAutoSync,
+  syncNow,
+  syncView,
+} from '../../services/cloud'
 import MonthCalendar from '../../components/MonthCalendar.vue'
 import DayPanel from '../../components/DayPanel.vue'
 import LevelBadge from '../../components/LevelBadge.vue'
@@ -98,6 +105,39 @@ watch([showYearPicker, showMonthPicker], ([yearOpen, monthOpen]) => {
 watch(remoteVersion, () => {
   refresh()
 })
+
+const canRefreshCloud = computed(
+  () => accountState.value.logged_in && accountState.value.sync_enabled,
+)
+
+function svgIcon(svg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+}
+
+// 用 SVG 线条图标替代 ⚙ / ↻ 字符：iOS Safari 会把 ⚙ 渲染成彩色 emoji，和整体扁平风格不搭
+const GEAR_ICON_SRC = svgIcon(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#8b8574" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+    '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>' +
+    '<circle cx="12" cy="12" r="3"/>' +
+    '</svg>',
+)
+
+const REFRESH_ICON_SRC = svgIcon(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#8b8574" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+    '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>' +
+    '<path d="M21 3v5h-5"/>' +
+    '<path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>' +
+    '<path d="M8 16H3v5"/>' +
+    '</svg>',
+)
+
+async function refreshFromCloud() {
+  if (syncView.value.syncing) return
+  await syncNow()
+  if (syncView.value.lastError) {
+    uni.showToast({ title: `同步失败：${syncView.value.lastError}`, icon: 'none' })
+  }
+}
 
 onUnmounted(() => {
   if (pickerScrollLocked) {
@@ -264,7 +304,19 @@ onUnmounted(() => {
   <view class="page" :class="'font-' + fontSize">
     <view class="topbar">
       <LevelBadge :profile="profile" @open="showTitles = true" />
-      <view class="gear" @click="showSettings = true">⚙</view>
+      <view class="topbar-actions">
+        <view
+          v-if="canRefreshCloud"
+          class="gear sync-refresh"
+          :class="{ spinning: syncView.syncing }"
+          @click="refreshFromCloud"
+        >
+          <image class="gear-icon" :src="REFRESH_ICON_SRC" mode="aspectFit" />
+        </view>
+        <view class="gear" @click="showSettings = true">
+          <image class="gear-icon" :src="GEAR_ICON_SRC" mode="aspectFit" />
+        </view>
+      </view>
     </view>
 
     <view class="month-nav">
@@ -395,6 +447,11 @@ onUnmounted(() => {
   gap: 16rpx;
   margin-bottom: 18rpx;
 }
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+}
 .gear {
   width: 76rpx;
   height: 76rpx;
@@ -407,6 +464,19 @@ onUnmounted(() => {
   justify-content: center;
   font-size: 36rpx;
   color: #8b8574;
+}
+.gear-icon {
+  width: 40rpx;
+  height: 40rpx;
+  display: block;
+}
+.sync-refresh.spinning {
+  animation: refresh-spin 0.9s linear infinite;
+}
+@keyframes refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .month-nav {
   display: flex;

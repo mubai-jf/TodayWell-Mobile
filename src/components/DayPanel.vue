@@ -236,6 +236,7 @@ const isEmpty = computed(
   background: #fffaf1;
 }
 .chk {
+  position: relative;
   flex: none;
   width: 40rpx;
   height: 40rpx;
@@ -246,6 +247,16 @@ const isEmpty = computed(
   display: flex;
   align-items: center;
   justify-content: center;
+}
+/* 扩大完成按钮的点击热区（圆圈仍为 40rpx）：四周外扩撑满整行高度、右侧盖住与文字间的空隙，
+   小屏上点偏时仍算点完成，不会落到旁边打开编辑 */
+.chk::after {
+  content: '';
+  position: absolute;
+  top: -20rpx;
+  right: -18rpx;
+  bottom: -16rpx;
+  left: -16rpx;
 }
 .chk.on {
   background: var(--mint-deep);
